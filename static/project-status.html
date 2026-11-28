@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI4PM 技术选型与完成情况</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #1a302e;
+      background: #eef4f1;
+      --line: #d5e3de;
+      --muted: #526761;
+      --accent: #166153;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1080px; margin: auto; padding: 48px 24px 56px; }
+    header { margin-bottom: 24px; }
+    .context { margin: 0 0 8px; color: var(--accent); font-weight: 700; font-size: .9rem; }
+    h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 2.75rem); line-height: 1.2; }
+    h2 { margin: 0 0 12px; font-size: 1.2rem; }
+    p { margin: 9px 0; line-height: 1.7; }
+    .summary { max-width: 54rem; color: var(--muted); }
+    .revision { color: var(--muted); font-size: .85rem; }
+    nav { display: flex; flex-wrap: wrap; gap: 5px 15px; margin-top: 14px; font-size: .9rem; }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    section { margin-top: 16px; padding: 22px; background: white; border: 1px solid var(--line); border-radius: 14px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: .93rem; line-height: 1.55; }
+    th, td { padding: 11px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    thead th { color: #28554d; background: #edf6f2; }
+    tbody th { width: 22%; font-weight: 650; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    .progress td:nth-child(2) { width: 142px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: .8rem; font-weight: 650; white-space: nowrap; }
+    .verified { background: #e4f3ec; color: #145443; }
+    .pending { background: #fcf2d9; color: #634810; }
+    .missing { background: #f7e9e4; color: #713b31; }
+    ol { margin: 0; padding-left: 1.45rem; }
+    li { margin: 8px 0; padding-left: 4px; line-height: 1.6; }
+    code { background: #f1f6f4; border-radius: 4px; padding: 1px 4px; font-size: .88em; overflow-wrap: anywhere; }
+    .proof { margin: 0 0 12px; padding: 10px 13px; background: #edf6f2; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+    footer { margin-top: 18px; color: var(--muted); font-size: .83rem; }
+    @media (max-width: 640px) {
+      main { padding: 26px 13px 36px; }
+      section { padding: 15px; }
+      th, td { padding: 10px; }
+    }
+    @media print {
+      :root { background: white; }
+      main { max-width: none; padding: 0; }
+      nav { display: none; }
+      section { padding: 10px 0; border: 0; }
+      table { min-width: 0; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="context">AI4PM · 科研小组进度核查</p>
+      <h1>技术选型与完成情况</h1>
+      <p class="summary">组会前，系统为每项验收生成评审建议。导师或独立验收程序核对原始记录后，系统更新进度并关闭对应待办。</p>
+      <p class="revision">GitHub main 基线 <code>6bf1fc2</code> · 2026 年 11 月 28 日</p>
+      <nav aria-label="本页目录"><a href="#additions">补充功能</a><a href="#verification">材料核验</a><a href="#technology">技术选型</a><a href="#agent">智能体流程</a><a href="#progress">完成情况</a><a href="/">打开工作台</a></nav>
+    </header>
+
+    <section id="additions" aria-labelledby="additions-title">
+      <h2 id="additions-title">补充功能</h2>
+      <div class="table-wrap" role="region" aria-label="补充功能清单" tabindex="0">
+        <table>
+          <thead><tr><th scope="col">功能</th><th scope="col">操作与结果</th><th scope="col">当前状态</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">提交成果和导师复核</th><td>在「查看依据」补交报告原文和出处。材料先显示待核验。导师核对原始记录后确认，系统保存材料版本和复核理由。</td><td><span class="badge verified">已验证</span></td></tr>
+            <tr><th scope="row">组会待办</th><td>粘贴组会记录，提取负责人、截止日期和交付物。导师确认后，学生可以提交结果。</td><td><span class="badge verified">已验证</span></td></tr>
+            <tr><th scope="row">任务求助</th><td>学生说明缺少的资源，导师交给管理员。管理员回复可用时段，学生确认拿到资源后关闭请求。</td><td><span class="badge verified">已验证</span></td></tr>
+            <tr><th scope="row">实验用量与异常提醒</th><td>登记预算后关联调用记录。超预算、5 分钟内至少 50 次相同输入、涉及网店推广等情况会生成提醒，由导师核对用途。</td><td><span class="badge verified">已验证</span></td></tr>
+            <tr><th scope="row">额度申请</th><td>学生填写数量和用途。导师批准后更新个人额度。项目额度不足时会显示最多还能分配多少。</td><td><span class="badge verified">已验证</span></td></tr>
+            <tr><th scope="row">导入错误和评审重试</th><td>导入错误指出具体条目和字段，整批退回。在线评审失败时保留上次有效结果，可以重试。</td><td><span class="badge verified">已验证</span></td></tr>
+            <tr><th scope="row">在线评审</th><td><code>glm-5.3-flash</code> 的旧版联调记录为 <code>run-a731518175f5</code> 和 <code>run-a538635a611c</code>。当前进度按材料核验规则计算。</td><td><span class="badge pending">新版待复验</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="summary">组会待办、任务求助、实验和额度的入口在<a href="/#actions">「待办与申请」</a>。额度审批更新 AI4PM 的账本，上游调用限额需要接入实际使用的模型网关。</p>
+    </section>
+
+    <section id="verification" aria-labelledby="verification-title">
+      <h2 id="verification-title">材料核验与进度</h2>
+      <p class="summary">当前状态 <span class="badge verified">本机已验证</span></p>
+      <ol>
+        <li><strong>提交报告后待核验。</strong> 保存材料和出处，创建对应验收项的待办。自报百分比用于对照。</li>
+        <li><strong>核对原始记录。</strong> 导师查看原件后确认，系统记录导师、验收项和材料版本。有独立验收程序时，由后端用该程序提供的通过数和总数核对报告。</li>
+        <li><strong>模型给出评审建议。</strong> 后端核对引用来源，进度只统计已经核验通过的条目。新提交的材料单独核验，既有核验随原材料保存。</li>
+        <li><strong>处理历史记录。</strong> 旧评审记录保留供查阅。缺少原件核验记录的验收项回到待核验。</li>
+      </ol>
+      <p class="proof">演示已验证。清洗项已核验时进度为 30%。补交写着通过率 99.2% 的报告后，仍为 30%。导师核对原始记录并确认后升到 70%，关闭质量验证待办。</p>
+      <p>独立验收接口已用项目样例验证数字一致和不一致两种情况。接入实验平台时使用单独的验收密钥和指定数据版本。</p>
+    </section>
+
+    <section id="technology" aria-labelledby="technology-title">
+      <h2 id="technology-title">技术选型</h2>
+      <div class="table-wrap" role="region" aria-label="技术选型表" tabindex="0">
+        <table>
+          <thead><tr><th scope="col">部分</th><th scope="col">所用技术</th><th scope="col">项目职责</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">前端</th><td>HTML、CSS、JavaScript、Fetch API</td><td>展示项目、学生与额度、调用记录和组会简报。网页每 2 秒请求 <code>/api/state</code> 更新状态。</td></tr>
+            <tr><th scope="row">后端</th><td>Python、Flask 3.1.2</td><td>提供日志导入、巡检、复核和简报接口。后台线程逐项评估任务。</td></tr>
+            <tr><th scope="row">数据存储</th><td>SQLite、Python <code>sqlite3</code></td><td>保存任务、材料、评审结果、异常待办、人工复核和执行记录。评审结果与待办在同一个事务中更新。</td></tr>
+            <tr><th scope="row">评审引擎</th><td>Python 离线规则、Chat Completions API、Responses API</td><td>离线模式按关键词匹配材料。在线模型返回逐项判断，后端核对证据编号和引文。</td></tr>
+            <tr><th scope="row">组会简报</th><td>Python 生成 HTML</td><td>读取已保存的评审及待办，生成可在网页预览和下载的简报。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="agent" aria-labelledby="agent-title">
+      <h2 id="agent-title">智能体流程</h2>
+      <p>AI4PM 使用 Python 编排单智能体流程。评审引擎给出逐项建议，后端根据已核验记录计算进度。</p>
+      <ol>
+        <li><strong>触发评审。</strong> 导入或回放含正文的调用记录，或者在页面发起巡检。</li>
+        <li><strong>读取材料。</strong> 按任务读取验收条件、已有材料和核验记录。</li>
+        <li><strong>生成建议。</strong> 离线规则或在线模型定位候选材料，后端校验引文。</li>
+        <li><strong>核对原始记录。</strong> 导师核验材料，或独立验收程序核验质量报告。</li>
+        <li><strong>更新进度和待办。</strong> 后端按已核验项的权重计分，页面与组会简报读取同一份确认结果。</li>
+      </ol>
+    </section>
+
+    <section class="progress" id="progress" aria-labelledby="progress-title">
+      <h2 id="progress-title">项目完成情况</h2>
+      <p class="proof"><strong>已验证离线核验流程。</strong> 学生补交材料进入待核验，导师核对后更新确认进度与待办。旧版自动评审结果仍有历史记录可查。</p>
+      <div class="table-wrap" role="region" aria-label="项目完成情况表" tabindex="0">
+        <table>
+          <thead><tr><th scope="col">交付内容</th><th scope="col">当前状态</th><th scope="col">核对依据</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">网页与示例数据</th><td><span class="badge verified">已验证</span></td><td>首页和样例资源可访问。内置六个演示任务，当前操作入口为「调用记录 → 回放示例调用」。</td></tr>
+            <tr><th scope="row">评审与状态写入</th><td><span class="badge verified">已实测</span></td><td>两条样例进入评审，数据库新增结果和执行记录。重新加载数据库后，进度和关闭记录仍可查询。</td></tr>
+            <tr><th scope="row">异常分支与输入拦截</th><td><span class="badge verified">已实测</span></td><td>自报进度与证据不一致时进入待复核。移除样例中的用户名后，导入返回 <code>400</code>，整批回滚。</td></tr>
+            <tr><th scope="row">判定依据与简报</th><td><span class="badge verified">已实测</span></td><td>本次评审的三处引用都能定位到对应原文。读取、评审、引用校验、写入和待办关闭均有记录，简报下载接口可用。</td></tr>
+            <tr><th scope="row">真实模型评审</th><td><span class="badge pending">新版待复验</span></td><td>旧版 GLM 运行记录已保存。本次按模型建议结构核对过进度保护，工作台以离线模式运行。</td></tr>
+            <tr><th scope="row">多人身份与权限</th><td><span class="badge verified">已验证</span></td><td>学生、导师和资源管理员分别登录。学生无权保存导师复核或批准额度，后台会记录被拒绝的操作。</td></tr>
+            <tr><th scope="row">真实平台日志</th><td><span class="badge pending">待联调</span></td><td>JSON 文件导入和日志接收接口已存在。真实 New API 平台的自动同步尚未验证。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>依据 <a href="https://github.com/Boxjod/AI-for-Project-Management/tree/6bf1fc2">AI4PM 上游源码</a>、赛题四要求和本机样例验收记录。</footer>
+  </main>
+</body>
+</html>

@@ -14,7 +14,7 @@ for (const key of Object.keys(zh)) {
 }
 for (const key of Object.keys(en)) if (!(key in zh)) errors.push(`missing in zh: ${key}`);
 
-const app = fs.readFileSync(path.join(root, 'static/app.js'), 'utf8');
+const app = ['static/app.js', 'static/operations.js'].map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
 const html = fs.readFileSync(path.join(root, 'static/index.html'), 'utf8');
 // Direct calls t('a.b') must resolve; any other quoted 'a.b' literal (ternaries, syncKey) counts as a use if it is a key.
 const direct = [...app.matchAll(/\bt\('([\w]+\.[\w.]+)'/g)].map(m => m[1]);
@@ -23,7 +23,7 @@ const markup = [...html.matchAll(/data-i18n(?:-title|-aria)?="([\w.]+)"/g)].map(
 const used = new Set([...direct, ...literals, ...markup]);
 for (const key of [...direct, ...markup]) if (!(key in zh)) errors.push(`used but undefined: ${key}`);
 // Keys built dynamically in app.js: 'nav.' + page, 'status.' + key, 'detail.' + c.status.
-const dynamic = /^(nav\.(dashboard|members|usage|report)|status\.|detail\.(pass|missing|conflict)$)/;
+const dynamic = /^(nav\.(dashboard|members|usage|actions|report)|status\.|detail\.(pass|pending|missing|conflict)$)/;
 for (const key of Object.keys(zh)) if (!used.has(key) && !dynamic.test(key)) errors.push(`defined but unused: ${key}`);
 
 if (errors.length) { console.error(errors.join('\n')); process.exit(1); }

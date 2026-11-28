@@ -1,4 +1,3 @@
-"""AI4M local teaching prototype. Run: python app.py"""
 import hashlib
 import io
 import json
@@ -10,13 +9,18 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, abort, g, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
-from engine import assess
+from access import install_access, require_roles, require_task
+from collaboration import install_collaboration
+from engine import ModelFailure, build_assessment, eligible_content, offline_assess, suggest_criteria, valid_quote
 from seed import demo_tasks
 from workspace import install_workspace
 from slides import SCRIPT_HASH
+from verification import (QUALITY_CRITERION, compare_quality_rate, material_version, save_review,
+                          submitted_quality_rate, verified_reviews)
+from web_input import body, integer, string
 
 ROOT = Path(__file__).resolve().parent
 for line in (ROOT / '.env').read_text(encoding='utf-8-sig').splitlines() if (ROOT / '.env').exists() else []:
@@ -24,7 +28,8 @@ for line in (ROOT / '.env').read_text(encoding='utf-8-sig').splitlines() if (ROO
         key, value = line.split('=', 1)
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
-STATUS = {'active': '进行中', 'complete': '已完成', 'blocked': '受阻', 'review': '待复核', 'overdue': '已逾期', 'pending': '待提交'}
+STATUS = {'active': '进行中', 'complete': '已完成', 'blocked': '受阻', 'review': '待核验', 'overdue': '已逾期', 'pending': '待提交'}
+CRITERION_STATUS = {'pass': '已核验', 'pending': '待核验', 'conflict': '需补证', 'missing': '待补交'}
 
 
 def now():
@@ -76,17 +81,32 @@ def create_app(db_path=None):
           criterion_id TEXT, decision TEXT, reason TEXT, evidence_id TEXT, quote TEXT, snapshot TEXT, created_at TEXT);
         CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, student TEXT, model TEXT, tokens INTEGER, created_at TEXT, source TEXT);
         ''')
-        columns = {r['name'] for r in conn.execute('PRAGMA table_info(usage)')}
-        for name, kind in [('project_id', 'TEXT'), ('task_id', 'TEXT'), ('prompt_tokens', 'INTEGER'),
-                           ('completion_tokens', 'INTEGER'), ('input_text', 'TEXT'), ('output_text', 'TEXT'),
-                           ('request_id', 'TEXT')]:
-            if name not in columns:
-                conn.execute(f'ALTER TABLE usage ADD COLUMN {name} {kind}')
+        migrations = {
+            'usage': {'project_id': 'TEXT', 'task_id': 'TEXT', 'prompt_tokens': 'INTEGER',
+                      'completion_tokens': 'INTEGER', 'input_text': 'TEXT', 'output_text': 'TEXT',
+                      'request_id': 'TEXT', 'experiment_id': 'TEXT', 'called_at': 'INTEGER', 'input_hash': 'TEXT',
+                      'purpose_hint': 'TEXT'},
+            'evidence': {'eligible_text': 'TEXT', 'origin': 'TEXT', 'criterion_id': 'TEXT', 'quality_rate': 'TEXT'},
+            'reviews': {'reviewer': 'TEXT', 'record_ref': 'TEXT', 'material_version': 'TEXT'},
+        }
+        for table, additions in migrations.items():
+            columns = {r['name'] for r in conn.execute(f'PRAGMA table_info({table})')}
+            for name, kind in additions.items():
+                if name not in columns:
+                    conn.execute(f'ALTER TABLE {table} ADD COLUMN {name} {kind}')
         conn.executescript('''
         CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, budget INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS allocations (task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
           project_id TEXT NOT NULL REFERENCES projects(id), quota INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS assessment_failures (
+          task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+          run_id TEXT NOT NULL, message TEXT NOT NULL, snapshot TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS quality_runs (
+          run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          data_version TEXT NOT NULL, passed INTEGER NOT NULL, total INTEGER NOT NULL, created_at TEXT NOT NULL);
         ''')
+        if 'revision' not in {col['name'] for col in conn.execute('PRAGMA table_info(projects)')}:
+            conn.execute('ALTER TABLE projects ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
 
     def log(conn, task_id, run_id, tool, message):
         conn.execute('INSERT INTO events VALUES (?,?,?,?,?,?)', (uid('event'), task_id, run_id, tool, message, now()))
@@ -99,56 +119,94 @@ def create_app(db_path=None):
         task['criteria'] = json.loads(task['criteria'])
         return task
 
+    def assessment_sources(conn, task_id):
+        evidence = [dict(row) for row in conn.execute('SELECT * FROM evidence WHERE task_id=? ORDER BY rowid', (task_id,))]
+        usable = {item['id']: item for item in evidence if eligible_content(item).strip()}
+        return evidence, usable, next(reversed(usable), '')
+
+    def store_assessment(conn, task_id, run_id, result):
+        conn.execute('INSERT INTO assessments VALUES (?,?,?,?)', (run_id, task_id, encode(result), now()))
+        kinds = {p['kind'] for p in result['issues']}
+        for old in conn.execute('SELECT * FROM issues WHERE task_id=? AND status="open"', (task_id,)).fetchall():
+            if old['kind'] not in kinds:
+                conn.execute('UPDATE issues SET status="resolved",resolved_at=? WHERE id=?', (now(), old['id']))
+                log(conn, task_id, run_id, 'resolve_issue', '状态更新后关闭：' + old['title'])
+        for issue in result['issues']:
+            conn.execute('''INSERT INTO issues VALUES (?,?,?,?,?,'open',?,NULL)
+              ON CONFLICT(task_id,kind) DO UPDATE SET title=excluded.title,action=excluded.action,status='open',resolved_at=NULL''',
+                         (uid('issue'), task_id, issue['kind'], issue['title'], issue['action'], now()))
+        log(conn, task_id, run_id, 'write_state', f'确认进度 {result["progress"]}%。当前 {len(kinds)} 项待办。')
+
+    def rebuild_status(conn, task):
+        task_id = task['id']
+        evidence, usable, _ = assessment_sources(conn, task_id)
+        row = conn.execute('SELECT result FROM assessments WHERE task_id=? ORDER BY rowid DESC LIMIT 1', (task_id,)).fetchone()
+        previous = json.loads(row['result']) if row else {}
+        if previous.get('verification_required'):
+            suggestions = [item['suggestion'] for item in previous['criteria']]
+            engine = previous['engine']
+        else:
+            suggestions, engine = offline_assess(task, evidence), 'offline'
+        result = build_assessment(task, evidence, verified_reviews(conn, task_id, usable), suggestions, engine)
+        store_assessment(conn, task_id, uid('run'), result)
+
     def evaluate(task_id, force_offline=False):
         with db() as conn:
             task = get_task(conn, task_id)
-            evidence = [dict(r) for r in conn.execute('SELECT * FROM evidence WHERE task_id=? ORDER BY rowid', (task_id,))]
-            snapshot = evidence[-1]['id'] if evidence else ''
-            reviews = {r['criterion_id']: dict(r) for r in conn.execute(
-                'SELECT * FROM reviews WHERE task_id=? AND snapshot=? ORDER BY rowid', (task_id, snapshot))}
-        result = assess(task, evidence, reviews, force_offline)
+            evidence, _, snapshot = assessment_sources(conn, task_id)
         run_id = uid('run')
-        with db() as conn:
-            log(conn, task_id, run_id, 'read_evidence', f'读取 {len(evidence)} 条自动提取或历史记录、{len(task["criteria"])} 项验收标准。')
-            log(conn, task_id, run_id, 'assess_criteria', ('大模型语义评审' if result['engine'] == 'llm' else '离线规则演示') + '：' + result['summary'])
-            log(conn, task_id, run_id, 'validate_citations', '逐项校验证据引用；进度按已通过验收项权重计算。')
-            conn.execute('INSERT INTO assessments VALUES (?,?,?,?)', (run_id, task_id, encode(result), now()))
-            kinds = {p['kind'] for p in result['issues']}
-            for old in conn.execute('SELECT * FROM issues WHERE task_id=? AND status="open"', (task_id,)).fetchall():
-                if old['kind'] not in kinds:
-                    conn.execute('UPDATE issues SET status="resolved",resolved_at=? WHERE id=?', (now(), old['id']))
-                    log(conn, task_id, run_id, 'resolve_issue', '复评后自动关闭：' + old['title'])
-            for issue in result['issues']:
-                conn.execute('''INSERT INTO issues VALUES (?,?,?,?,?,'open',?,NULL)
-                  ON CONFLICT(task_id,kind) DO UPDATE SET title=excluded.title,action=excluded.action,status='open',resolved_at=NULL''',
-                             (uid('issue'), task_id, issue['kind'], issue['title'], issue['action'], now()))
-            log(conn, task_id, run_id, 'write_state', f'写入进度 {result["progress"]}% / {STATUS[result["status"]]}；当前 {len(kinds)} 项异常。')
+        try:
+            suggestions, engine = suggest_criteria(task, evidence, force_offline)
+        except ModelFailure as exc:
+            with lock, db() as conn:
+                conn.execute('''INSERT INTO assessment_failures VALUES (?,?,?,?,?)
+                    ON CONFLICT(task_id) DO UPDATE SET run_id=excluded.run_id,
+                    message=excluded.message, snapshot=excluded.snapshot, created_at=excluded.created_at''',
+                             (task_id, run_id, str(exc), snapshot, now()))
+                log(conn, task_id, run_id, 'assessment_failed', str(exc))
+            return None
+        with lock, db() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            evidence, usable, _ = assessment_sources(conn, task_id)
+            result = build_assessment(task, evidence, verified_reviews(conn, task_id, usable), suggestions, engine)
+            conn.execute('DELETE FROM assessment_failures WHERE task_id=?', (task_id,))
+            log(conn, task_id, run_id, 'read_evidence', f'读取 {len(evidence)} 条材料和 {len(task["criteria"])} 项验收标准。')
+            log(conn, task_id, run_id, 'assess_criteria', '生成在线模型建议。' if engine == 'llm' else '生成离线规则建议。')
+            log(conn, task_id, run_id, 'validate_citations', '核对引文来源和已经确认的材料版本。')
+            store_assessment(conn, task_id, run_id, result)
         return result
 
     def seed():
         with db() as conn:
-            for table in ['reviews', 'events', 'issues', 'assessments', 'evidence', 'usage', 'tasks']:
+            for table in ['quality_runs', 'reviews', 'events', 'issues', 'assessment_failures', 'assessments', 'evidence', 'usage', 'tasks']:
                 conn.execute('DELETE FROM ' + table)
             for t in demo_tasks():
                 conn.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)',
                              tuple(t[k] for k in ['id', 'student', 'username', 'role', 'title', 'goal', 'due']) + (encode(t['criteria']),))
                 if t['content']:
-                    conn.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    conn.execute('''INSERT INTO evidence
+                        (id,task_id,title,content,source,reported_progress,blocker,created_at,fingerprint,request_id,origin)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,'sample')''',
                                  (uid('ev'), t['id'], '示例 · 阶段成果记录', t['content'], '内置虚构案例',
                                   t['reported'], t['blocker'], now(), 'seed-' + t['id'], 'seed-' + t['id']))
-                conn.execute('INSERT INTO usage (id,student,model,tokens,created_at,source) VALUES (?,?,?,?,?,?)',
-                             ('demo-' + t['id'], t['student'], '示例模型', t['tokens'], now(), '虚构演示'))
+                conn.execute('INSERT INTO usage (id,student,model,tokens,created_at,source,task_id) VALUES (?,?,?,?,?,?,?)',
+                             ('demo-' + t['id'], t['student'], '示例模型', t['tokens'], now(), '虚构演示', t['id']))
         if 'workspace_setup' in app.extensions:
             app.extensions['workspace_setup'](reset=True)
         for t in demo_tasks():
             evaluate(t['id'], force_offline=True)
 
     def worker(ids):
+        failures = 0
         try:
             for i, task_id in enumerate(ids):
-                evaluate(task_id)
+                if evaluate(task_id) is None:
+                    failures += 1
                 with lock:
                     job.update(done=i + 1, message=f'已完成 {i + 1}/{len(ids)} 项评估')
+            if failures:
+                with lock:
+                    job.update(error=f'{failures} 项评审未完成，已保留上次结果。请打开任务查看原因并重试。')
         except Exception:
             app.logger.exception('Assessment job failed')
             with lock:
@@ -158,7 +216,7 @@ def create_app(db_path=None):
                 job['running'] = False
 
     def launch(ids):
-        # All callers hold lock so evidence/reviews cannot race with an assessment.
+        # 调用方持有锁，确保评审期间材料版本保持稳定。
         job.update(running=True, done=0, total=len(ids), message='读取成果与验收标准…', error=None)
         threading.Thread(target=worker, args=(ids,), daemon=True).start()
 
@@ -166,18 +224,6 @@ def create_app(db_path=None):
         if job['running']:
             return jsonify(error='智能体正在评估，请等待本次完成后再提交。'), 409
         return None
-
-    def body():
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            raise ValueError('请提交 JSON 对象')
-        return data
-
-    def string(data, key, minimum=0, maximum=6000):
-        value = data.get(key, '')
-        if not isinstance(value, str) or not minimum <= len(value.strip()) <= maximum:
-            raise ValueError(f'{key} 需要 {minimum}–{maximum} 个字符')
-        return value.strip()
 
     @app.before_request
     def local_origin_guard():
@@ -201,6 +247,9 @@ def create_app(db_path=None):
 
     @app.errorhandler(HTTPException)
     def http_error(exc):
+        if exc.code == 403 and g.get('actor'):
+            with db() as conn:
+                log(conn, None, None, 'access_denied', f'{g.actor["username"]} · {request.endpoint} · {exc.description}')
         return jsonify(error='请求体过大，最大 1 MB' if exc.code == 413 else exc.description), exc.code
 
     @app.get('/')
@@ -210,28 +259,55 @@ def create_app(db_path=None):
     @app.get('/api/state')
     def state():
         with db() as conn:
+            conn.execute('BEGIN')
+            actor = g.actor
+            role = actor['role']
+            owner = conn.execute('SELECT id FROM tasks WHERE username=?', (actor['username'],)).fetchone()
+            own_task = owner['id'] if owner and role == 'student' else None
+            criteria = 'WHERE id=?' if role == 'student' else 'WHERE 0' if role == 'admin' else ''
             tasks = []
-            for row in conn.execute('SELECT id FROM tasks ORDER BY id').fetchall():
+            for row in conn.execute(f'SELECT id FROM tasks {criteria} ORDER BY id', (own_task,) if role == 'student' else ()).fetchall():
                 t = get_task(conn, row['id'])
                 a = conn.execute('SELECT * FROM assessments WHERE task_id=? ORDER BY rowid DESC LIMIT 1', (t['id'],)).fetchone()
                 t['assessment'] = json.loads(a['result']) if a else None
                 t['assessed_at'] = a['created_at'] if a else None
                 t['run_id'] = a['id'] if a else None
-                t['evidence'] = [dict(e) for e in conn.execute('SELECT id,title,content,source,reported_progress,blocker,created_at,request_id FROM evidence WHERE task_id=? ORDER BY rowid', (t['id'],))]
-                t['tokens'] = conn.execute('SELECT COALESCE(SUM(tokens),0) FROM usage WHERE student=?', (t['student'],)).fetchone()[0]
+                failure = conn.execute('SELECT * FROM assessment_failures WHERE task_id=?', (t['id'],)).fetchone()
+                t['assessment_error'] = dict(failure) if failure else None
+                records = [dict(item) for item in conn.execute('''SELECT id,task_id,title,content,source,reported_progress,blocker,
+                    created_at,request_id,eligible_text,origin,criterion_id,quality_rate FROM evidence
+                    WHERE task_id=? ORDER BY rowid''', (t['id'],))]
+                reviews = verified_reviews(conn, t['id'], {item['id']: item for item in records if eligible_content(item).strip()})
+                t['evidence'] = []
+                for item in records:
+                    checks = (by_evidence[item['id']] for by_evidence in reviews.values() if item['id'] in by_evidence)
+                    item['reviews'] = [{k: check[k] for k in ('criterion_id', 'decision', 'reason', 'reviewer', 'record_ref')}
+                                       for check in checks]
+                    item['eligible'] = bool(eligible_content(item))
+                    item.pop('eligible_text')
+                    t['evidence'].append(item)
+                t['tokens'] = conn.execute('SELECT COALESCE(SUM(tokens),0) FROM usage WHERE task_id=?', (t['id'],)).fetchone()[0]
                 tasks.append(t)
             issues = [dict(r) for r in conn.execute('SELECT issues.*,tasks.student,tasks.title AS task_title FROM issues JOIN tasks ON tasks.id=issues.task_id ORDER BY issues.rowid DESC')]
             events = [dict(r) for r in conn.execute('SELECT events.*,tasks.student FROM events LEFT JOIN tasks ON tasks.id=events.task_id ORDER BY events.rowid DESC LIMIT 120')]
-            usage = [dict(r) for r in conn.execute('SELECT student,model,SUM(tokens) AS tokens,source FROM usage GROUP BY student,model,source')]
-            workspace = app.extensions['workspace_state'](conn)
+            usage = [dict(r) for r in conn.execute('''SELECT task_id,student,model,SUM(tokens) AS tokens,source
+                FROM usage GROUP BY task_id,student,model,source''')]
+            workspace = app.extensions['workspace_state'](conn, own_task, role)
+            collaboration = app.extensions['collaboration_state'](conn, own_task, role)
+            if role != 'mentor':
+                issues = [i for i in issues if own_task and i['task_id'] == own_task]
+                events = [e for e in events if own_task and e['task_id'] == own_task]
+                usage = [u for u in usage if own_task and u['task_id'] == own_task]
         with lock:
             job_snapshot = dict(job)
-        return jsonify(tasks=tasks, issues=issues, events=events, usage=usage, job=job_snapshot, **workspace,
+        return jsonify(tasks=tasks, issues=issues, events=events, usage=usage, job=job_snapshot,
+                       actor=actor, **workspace, **collaboration,
                        engine=os.environ.get('AI4M_ENGINE', 'offline'),
                        model_configured=all(os.environ.get(k) for k in ['AI4M_BASE_URL', 'AI4M_API_KEY', 'AI4M_MODEL']),
                        server_time=now(), demo=True)
 
     @app.post('/api/run')
+    @require_roles('mentor', 'student')
     def run():
         with lock:
             busy = require_idle()
@@ -240,28 +316,45 @@ def create_app(db_path=None):
             data = body()
             with db() as conn:
                 if data.get('task_id'):
-                    ids = [get_task(conn, string(data, 'task_id', 1, 50))['id']]
+                    task = get_task(conn, string(data, 'task_id', 1, 50))
+                    require_task(task)
+                    ids = [task['id']]
+                elif g.actor['role'] == 'student':
+                    ids = [r['id'] for r in conn.execute('SELECT id FROM tasks WHERE username=?', (g.actor['username'],))]
                 else:
                     ids = [r['id'] for r in conn.execute('SELECT id FROM tasks')]
             launch(ids)
         return jsonify(ok=True), 202
 
     @app.post('/api/evidence')
+    @require_roles('mentor', 'student')
     def submit():
         data = body()
         task_id = string(data, 'task_id', 1, 50)
+        cid = string(data, 'criterion_id', 0, 50)
         title = string(data, 'title', 2, 120)
         content = string(data, 'content', 20, 6000)
         blocker = string(data, 'blocker', 0, 400)
         source = string(data, 'source', 1, 80)
         request_id = string(data, 'request_id', 8, 100)
+        quality_rate = submitted_quality_rate(string(data, 'quality_rate', 0, 5))
+        if quality_rate is not None and cid != QUALITY_CRITERION:
+            raise ValueError('只有质量验证项可填实测通过率')
         reported = data.get('reported_progress')
-        if type(reported) is not int or not 0 <= reported <= 100:
+        if 'reported_progress' in data and (type(reported) is not int or not 0 <= reported <= 100):
             raise ValueError('自报进度必须是 0–100 的整数')
-        fingerprint = hashlib.sha256(encode([task_id, title, content, blocker, reported, source]).encode()).hexdigest()
+        fields = [task_id, title, content, blocker, reported, source]
+        if cid:
+            fields.append(cid)
+        if quality_rate is not None:
+            fields.append(quality_rate)
+        fingerprint = hashlib.sha256(encode(fields).encode()).hexdigest()
         with lock:
             with db() as conn:
-                get_task(conn, task_id)
+                task = get_task(conn, task_id)
+                require_task(task)
+                if cid and cid not in {c['id'] for c in task['criteria']}:
+                    raise ValueError('验收项不属于当前任务')
                 existing = conn.execute('SELECT id,fingerprint FROM evidence WHERE request_id=? OR fingerprint=?', (request_id, fingerprint)).fetchone()
                 if existing:
                     if existing['fingerprint'] != fingerprint:
@@ -270,46 +363,96 @@ def create_app(db_path=None):
                 busy = require_idle()
                 if busy:
                     return busy
-                count = conn.execute('SELECT COUNT(*) FROM evidence WHERE task_id=?', (task_id,)).fetchone()[0]
+                count = conn.execute('''SELECT COUNT(*) FROM evidence WHERE task_id=? AND
+                    (origin IN ('student','mentor') OR (origin IS NULL AND source NOT LIKE 'Token 日志自动读取%'))''',
+                                     (task_id,)).fetchone()[0]
                 if count >= 30:
-                    raise ValueError('初版每项任务最多 30 条成果记录')
+                    raise ValueError('每项任务最多 30 条手动提交的成果')
                 eid = uid('ev')
-                conn.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?)',
-                             (eid, task_id, title, content, source, reported, blocker, now(), fingerprint, request_id))
-                log(conn, task_id, None, 'submit_evidence', '收到成果：' + title)
+                conn.execute('''INSERT INTO evidence
+                    (id,task_id,title,content,source,reported_progress,blocker,created_at,fingerprint,request_id,
+                     origin,eligible_text,criterion_id,quality_rate)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                             (eid, task_id, title, content, source, reported, blocker, now(), fingerprint, request_id,
+                              g.actor['role'], content, cid or None, quality_rate))
+                log(conn, task_id, None, 'submit_evidence', f'{g.actor["username"]} 提交成果「{title}」')
+                rebuild_status(conn, task)
             launch([task_id])
         return jsonify(ok=True, evidence_id=eid, duplicate=False), 202
 
     @app.post('/api/review')
+    @require_roles('mentor')
     def review():
         data = body()
         task_id = string(data, 'task_id', 1, 50)
         cid = string(data, 'criterion_id', 1, 50)
         reason = string(data, 'reason', 8, 500)
         decision = string(data, 'decision', 1, 20)
-        eid = string(data, 'evidence_id', 0, 50)
+        eid = string(data, 'evidence_id', 1, 50)
         if decision not in {'accept', 'reject'}:
             raise ValueError('复核决定无效')
-        with lock:
-            busy = require_idle()
-            if busy:
-                return busy
-            with db() as conn:
-                t = get_task(conn, task_id)
-                if cid not in {c['id'] for c in t['criteria']}:
-                    raise ValueError('验收项不存在')
-                ev = conn.execute('SELECT * FROM evidence WHERE id=? AND task_id=?', (eid, task_id)).fetchone()
-                if decision == 'accept' and not ev:
-                    raise ValueError('通过验收必须绑定本任务的成果证据')
-                last = conn.execute('SELECT id FROM evidence WHERE task_id=? ORDER BY rowid DESC LIMIT 1', (task_id,)).fetchone()
-                quote = ev['content'][:300] if ev else ''
-                conn.execute('INSERT INTO reviews VALUES (?,?,?,?,?,?,?,?,?)',
-                             (uid('review'), task_id, cid, decision, reason, eid or None, quote, last['id'] if last else '', now()))
-                log(conn, task_id, None, 'human_review', f'{cid} {"通过" if decision == "accept" else "不通过"}：{reason}')
-            launch([task_id])
+        record_ref = string(data, 'record_ref', 0, 240)
+        if decision == 'accept' and len(record_ref) < 2:
+            raise ValueError('确认通过前，请填写核对过的原始记录')
+        with lock, db() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            task = get_task(conn, task_id)
+            if cid not in {c['id'] for c in task['criteria']}:
+                raise ValueError('验收项不存在')
+            _, usable, _ = assessment_sources(conn, task_id)
+            item = usable.get(eid)
+            if not item or item.get('criterion_id') not in (None, cid):
+                raise ValueError('请选择属于当前验收项的材料')
+            quote = eligible_content(item).strip().split('\n', 1)[0][:300]
+            if decision == 'accept' and not valid_quote(item, quote):
+                raise ValueError('通过验收必须绑定可查看原文的材料')
+            reviewer = g.actor['username']
+            if save_review(conn, uid('review'), item, cid, decision, reason, quote, reviewer, record_ref, now()):
+                log(conn, task_id, None, 'human_review', f'{reviewer} · {cid} · {decision} · {reason}')
+                rebuild_status(conn, task)
         return jsonify(ok=True), 202
 
+    @app.post('/api/quality-runs')
+    @require_roles('quality_verifier')
+    def verify_quality_run():
+        data = body()
+        task_id = string(data, 'task_id', 1, 50)
+        eid = string(data, 'evidence_id', 1, 50)
+        run_id = string(data, 'run_id', 2, 80)
+        data_version = string(data, 'data_version', 1, 120)
+        total = integer(data.get('total'), '校验总数', 1)
+        passed = integer(data.get('passed'), '通过数', 0, total)
+        if data_version != os.environ.get('AI4M_QUALITY_DATA_VERSION'):
+            raise ValueError('原始记录的数据版本未获授权')
+        with lock, db() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            task = get_task(conn, task_id)
+            if QUALITY_CRITERION not in {item['id'] for item in task['criteria']}:
+                raise ValueError('该任务没有可自动核验的质量验证项')
+            _, usable, _ = assessment_sources(conn, task_id)
+            item = usable.get(eid)
+            if not item or item.get('criterion_id') != QUALITY_CRITERION or item['source'] != run_id:
+                raise ValueError('材料、验收项和原始运行编号不匹配')
+            record = conn.execute('SELECT * FROM quality_runs WHERE run_id=?', (run_id,)).fetchone()
+            fields = (task_id, data_version, passed, total)
+            if record and tuple(record[key] for key in ('task_id', 'data_version', 'passed', 'total')) != fields:
+                abort(409, '该运行编号已有原始记录')
+            if not record:
+                conn.execute('INSERT INTO quality_runs VALUES (?,?,?,?,?,?)', (run_id, *fields, now()))
+            previous = conn.execute("""SELECT decision FROM reviews WHERE task_id=? AND criterion_id=?
+                AND evidence_id=? AND reviewer='quality_verifier' AND record_ref=? AND material_version=?""",
+                                    (task_id, QUALITY_CRITERION, eid, run_id, material_version(item))).fetchone()
+            if previous:
+                return jsonify(verified=previous['decision'] == 'accept', duplicate=True)
+            matched, quote, reason = compare_quality_rate(eligible_content(item), item['quality_rate'], passed, total)
+            save_review(conn, uid('review'), item, QUALITY_CRITERION, 'accept' if matched else 'reject',
+                        reason, quote, g.actor['username'], run_id, now())
+            log(conn, task_id, None, 'quality_verification', f'{run_id} · {reason}')
+            rebuild_status(conn, task)
+        return jsonify(verified=matched, duplicate=False, message=reason)
+
     @app.post('/api/reset')
+    @require_roles('mentor')
     def reset():
         if body().get('confirmation') != 'RESET_DEMO':
             raise ValueError('缺少演示重置确认')
@@ -322,6 +465,7 @@ def create_app(db_path=None):
         return jsonify(ok=True)
 
     @app.get('/api/report')
+    @require_roles('mentor')
     def report():
         lines = ['# AI4M 科研进度简报', '', f'生成时间：{now()}', '',
                  '> 本地演示数据；进度表示验收证据覆盖率，不代表实际工时或个人能力。', '',
@@ -329,25 +473,31 @@ def create_app(db_path=None):
         def safe(value):
             return str(value).replace('\n', ' ').replace('\r', ' ').replace('|', '｜').replace('<', '＜').replace('>', '＞')
         with db() as conn:
+            conn.execute('BEGIN')
             for trow in conn.execute('SELECT id FROM tasks ORDER BY id').fetchall():
                 t = get_task(conn, trow['id'])
                 row = conn.execute('SELECT * FROM assessments WHERE task_id=? ORDER BY rowid DESC LIMIT 1', (t['id'],)).fetchone()
                 if not row:
                     continue
                 result = json.loads(row['result'])
+                failure = conn.execute('SELECT message FROM assessment_failures WHERE task_id=?', (t['id'],)).fetchone()
                 lines += [f'### {safe(t["student"])} · {safe(t["title"])}', '',
-                          f'证据进度：{result["progress"]}%；自报：{result["reported_progress"]}%；状态：{STATUS[result["status"]]}；截止：{t["due"]}', '',
-                          f'评审引擎：{"大模型" if result["engine"] == "llm" else "离线规则"}；评审记录：{row["id"]}', '']
+                          f'确认进度 {result["progress"]}%。状态 {STATUS[result["status"]]}。截止 {t["due"]}。', '',
+                          f'建议来源 {"大模型" if result["engine"] == "llm" else "离线规则"}。记录 {row["id"]}。', '']
+                if failure:
+                    lines.append(f'- 本次未能生成评审建议。{safe(failure["message"])}')
                 for c in result['criteria']:
-                    lines.append(f'- {safe(c["title"])}（{c["weight"]}%）：{c["status"]}。{safe(c["reason"])}')
+                    lines.append(f'- {safe(c["title"])}（{c["weight"]}%） · {CRITERION_STATUS[c["status"]]}。{safe(c["reason"])}')
                     if c['evidence_id']:
-                        lines.append(f'  - 证据 {c["evidence_id"]}：{safe(c["quote"])}')
+                        lines.append(f'  - 审核材料 {c["evidence_id"]} · {safe(c["quote"])}')
+                    if c.get('record_ref'):
+                        lines.append(f'  - 核对依据 {safe(c["record_ref"])}')
                 for issue in result['issues']:
                     lines.append(f'- 待办：{safe(issue["title"])} → {safe(issue["action"])}')
                 lines.append('')
             closed = conn.execute('SELECT COUNT(*) FROM issues WHERE status="resolved"').fetchone()[0]
-            lines += ['## 闭环记录', '', f'已关闭异常 {closed} 项；完整过程可在网页「智能体记录」查看。', '',
-                      '## 方法边界', '', 'Token 用量不参与进度计算。引用校验不代表独立验证科研结果。新证据提交后旧人工复核失效并重新评估。']
+            lines += ['## 闭环记录', '', f'已关闭异常 {closed} 项，过程见网页「分析运行记录」。', '',
+                      '## 进度依据', '', '进度按已核验通过的验收项计算。核验记录绑定对应的材料版本。']
         content = '\n'.join(lines)
         if request.args.get('download') == '1':
             return send_file(io.BytesIO(content.encode('utf-8-sig')), mimetype='text/markdown; charset=utf-8',
@@ -359,6 +509,18 @@ def create_app(db_path=None):
     if empty:
         seed()
     install_workspace(app, db, lock, launch, require_idle, log, now, uid)
+    install_collaboration(app, db, lock, log, now, uid)
+    install_access(app, db, dbfile)
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for row in conn.execute('SELECT id FROM tasks').fetchall():
+            task_id = row['id']
+            assessment = conn.execute('SELECT result FROM assessments WHERE task_id=? ORDER BY rowid DESC LIMIT 1',
+                                      (task_id,)).fetchone()
+            if not assessment or not json.loads(assessment['result']).get('verification_required'):
+                task = get_task(conn, task_id)
+                log(conn, task_id, None, 'verification_policy', '应用材料核验规则，旧评审记录保留供查阅。')
+                rebuild_status(conn, task)
     app.extensions['ai4m'] = {'evaluate': evaluate, 'db': db, 'job': job, 'lock': lock}
     return app
 

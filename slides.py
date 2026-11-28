@@ -21,15 +21,15 @@ TEXT = {
         'cover_note': '包含标明来源的虚构演示 / 历史记录',
         'overview_kicker': '01 / RESOURCE OVERVIEW', 'overview_title': '把资源，分配给正在发生的研究。',
         'used_line': '已用 / {budget} Token', 'project_line': '{count} 位学生 · 已分配 {allocated}',
-        'coverage': '依据覆盖率', 'waiting': '等待可采纳的信息', 'result': '本次结果：{engine}',
-        'engine_llm': '大模型', 'engine_offline': '离线规则', 'expand': '展开采纳依据 · {count} 项',
-        'citation': '引用 {id} · {reason}', 'continued': ' · 续', 'no_students': '尚未分配学生。',
+        'coverage': '确认进度', 'waiting': '等待核验', 'result': '已保存的核验结果。',
+        'failed': '本次建议生成失败。', 'expand': '展开核验依据 · {count} 项',
+        'citation': '材料 {id} · 原始记录 {record} · {reason}', 'continued': ' · 续', 'no_students': '尚未分配学生。',
         'discussion_kicker': 'DISCUSSION / NEXT STEPS', 'discussion_title': '本次组会，需要讨论什么？',
         'no_issues': '当前没有待协调事项。',
         'source_kicker': 'SOURCE / TRACEABILITY', 'source_title': '信息来自日常使用，依据始终可追溯。',
-        'requests': '已记录用量条目', 'with_content': '含输入输出正文', 'pipeline': '调用记录 → 自动分析 → 采纳依据 → 项目简报',
-        'source_body': '只有 Token 计数的记录用于统计资源；含输入输出正文的记录才会触发内容分析。模型建议不代表实验已经执行。',
-        'source_note': '采纳数指验收项中有原文支持的条目数，引用可定位不代表已独立复现实验。本简报为生成时的快照；额度为管理账本，尚未强制限制上游调用。',
+        'requests': '已记录用量条目', 'with_content': '含输入输出正文', 'pipeline': '材料录入 → 评审建议 → 核对原始记录 → 项目简报',
+        'source_body': '确认进度按已核验验收项的权重计算。展开验收项可查看对应的材料和核对依据。',
+        'source_note': '简报保存生成时的状态。项目额度用于本地账本。',
         'nav': '演示控制', 'hint': '← → 翻页', 'prev': '上一页', 'next': '下一页', 'full': '全屏放映', 'full_fallback': '请在新窗口放映',
     },
     'en': {
@@ -41,15 +41,15 @@ TEXT = {
         'cover_note': 'Includes clearly labelled fictional demo / historical records',
         'overview_kicker': '01 / RESOURCE OVERVIEW', 'overview_title': 'Resources for the research happening now.',
         'used_line': 'used / {budget} tokens', 'project_line': '{count} students · {allocated} allocated',
-        'coverage': 'evidence coverage', 'waiting': 'Waiting for acceptable evidence', 'result': 'This run: {engine}',
-        'engine_llm': 'LLM', 'engine_offline': 'offline rules', 'expand': 'Show accepted evidence · {count}',
-        'citation': 'Source {id} · {reason}', 'continued': ' · cont.', 'no_students': 'No students assigned yet.',
+        'coverage': 'confirmed progress', 'waiting': 'Waiting for verification', 'result': 'Saved verification results.',
+        'failed': 'Review suggestions could not be generated.', 'expand': 'Show verification evidence · {count}',
+        'citation': 'Material {id} · Original record {record} · {reason}', 'continued': ' · cont.', 'no_students': 'No students assigned yet.',
         'discussion_kicker': 'DISCUSSION / NEXT STEPS', 'discussion_title': 'What should we discuss today?',
         'no_issues': 'Nothing needs coordination right now.',
         'source_kicker': 'SOURCE / TRACEABILITY', 'source_title': 'Everyday use is the source — and every claim is traceable.',
-        'requests': 'Usage records', 'with_content': 'With input / output content', 'pipeline': 'Call records → automatic analysis → accepted evidence → project brief',
-        'source_body': 'Token-only records count towards resources; only records with input / output content trigger content analysis. A model suggestion does not mean an experiment was run.',
-        'source_note': 'Accepted items are criteria backed by source text; a locatable quote is not an independent replication. This brief is a snapshot at generation time; quotas are a management ledger and are not yet enforced upstream.',
+        'requests': 'Usage records', 'with_content': 'With input / output content', 'pipeline': 'Materials → review suggestions → original record checks → project brief',
+        'source_body': 'Confirmed progress is the sum of verified criteria weights. Open a verified item to see the material and its original record.',
+        'source_note': 'This brief records the state at generation time. Project quotas are tracked in the local ledger.',
         'nav': 'Presentation controls', 'hint': '← → to navigate', 'prev': 'Previous slide', 'next': 'Next slide', 'full': 'Fullscreen', 'full_fallback': 'Open in a new window to present',
     },
 }
@@ -76,8 +76,16 @@ def render_slides(data, created, engine, lang='zh', theme='dark'):
         for t in members:
             a = t['assessment'] or {'progress': 0, 'criteria': [], 'issues': [], 'engine': 'offline'}
             accepted = [c for c in a['criteria'] if c['status'] == 'pass']
-            engine_label = T['engine_llm'] if a['engine'] == 'llm' else T['engine_offline']
-            blocks.append(f'<article><div class="person">{e(t["student"])} <span>{e(t["role"])}</span></div><h2>{e(t["title"])}</h2><p class="number">{a["progress"]}% <small>{e(T["coverage"])}</small></p><p>{" · ".join(e(c["title"]) for c in accepted) or e(T["waiting"])}</p><p class="note">{e(T["result"].format(engine=engine_label))}</p><details><summary>{e(T["expand"].format(count=len(accepted)))}</summary>' + ''.join(f'<blockquote>{e(c["quote"])}<small>{e(T["citation"].format(id=c["evidence_id"], reason=c["reason"]))}</small></blockquote>' for c in accepted) + '</details></article>')
+            result_label = T['failed'] if t.get('assessment_error') else T['result']
+            assessed_at = f' · {e(t["assessed_at"])}' if t.get('assessed_at') else ''
+            citations = ''.join(
+                f'<blockquote>{e(c["quote"])}<small>{e(T["citation"].format(id=c["evidence_id"], record=c.get("record_ref", ""), reason=c["reason"]))}</small></blockquote>'
+                for c in accepted)
+            blocks.append(f'<article><div class="person">{e(t["student"])} <span>{e(t["role"])}</span></div>'
+                          f'<h2>{e(t["title"])}</h2><p class="number">{a["progress"]}% <small>{e(T["coverage"])}</small></p>'
+                          f'<p>{" · ".join(e(c["title"]) for c in accepted) or e(T["waiting"])}</p>'
+                          f'<p class="note">{e(result_label)}{assessed_at}</p>'
+                          f'<details><summary>{e(T["expand"].format(count=len(accepted)))}</summary>{citations}</details></article>')
         # Keep each slide readable even when a project has many members.
         for start in range(0, max(1, len(blocks)), 2):
             page('PROJECT / ' + p['name'], p['name'] + (T['continued'] if start else ''), '<div class="project-grid">' + ''.join(blocks[start:start+2]) + (f'<p>{e(T["no_students"])}</p>' if not blocks else '') + '</div>')

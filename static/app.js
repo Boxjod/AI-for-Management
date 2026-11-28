@@ -14,7 +14,7 @@ const t = (key, vars) => {
   return vars ? text.replace(/\{(\w+)\}/g, (match, name) => name in vars ? vars[name] : match) : text;
 };
 const locale = () => lang === 'en' ? 'en-US' : 'zh-CN';
-const PAGES = ['dashboard', 'members', 'usage', 'report'];
+const PAGES = ['dashboard', 'members', 'usage', 'actions', 'report'];
 
 const fmt = value => new Intl.NumberFormat(locale()).format(value || 0);
 const compact = value => value >= 1000000 ? `${+(value / 1000000).toFixed(2)}M` : value >= 1000 ? `${+(value / 1000).toFixed(1)}k` : String(value);
@@ -23,12 +23,16 @@ const statusLabel = key => I18N.zh['status.' + key] ? t('status.' + key) : key;
 const status = key => `<span class="status ${esc(key)}">${esc(statusLabel(key))}</span>`;
 const avatar = (task, index = 0) => `<span class="avatar c${index % 6}" title="${esc(task.student)}">${esc(task.student.slice(-2))}</span>`;
 const meter = (used, budget) => `<div class="meter ${used > budget ? 'over' : ''}"><span style="width:${Math.min(100, used / Math.max(1, budget) * 100)}%"></span></div>`;
-let state, currentPage = '', signature = '', polling = false, toastTimer, usageFilter = 'all', syncKey = 'sync.connecting';
+let state, actor, currentPage = '', signature = '', polling = false, toastTimer, usageFilter = 'all', syncKey = 'sync.connecting';
 
 async function api(url, data) {
   const response = await fetch(url, data === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || t('common.requestFailed'));
+  if (!response.ok) {
+    const error = new Error(result.error || t('common.requestFailed'));
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 function toast(message, error = false) {
@@ -143,8 +147,8 @@ function lineChart({series, labels, height = 160, axes = true, area = series.len
 const shortDate = day => utcDate(day).toLocaleDateString(locale(), {month:'numeric', day:'numeric', timeZone:'UTC'});
 // One whole split into parts (accepted / needs review / awaiting evidence). Thin bar, 2px surface gaps, legend with counts.
 function statusSplit(criteria, legend = true) {
-  const parts = [['pass', 'var(--green)'], ['conflict', 'var(--amber)'], ['missing', 'var(--seg-empty)']]
-    .map(([key, color]) => ({key, color, count: criteria.filter(c => (c.status === key) || (key === 'missing' && !['pass', 'conflict'].includes(c.status))).length}));
+  const parts = [['pass', 'var(--green)'], ['pending', 'var(--violet)'], ['conflict', 'var(--amber)'], ['missing', 'var(--seg-empty)']]
+    .map(([key, color]) => ({key, color, count: criteria.filter(item => item.status === key).length}));
   const total = Math.max(1, criteria.length);
   const label = parts.map(p => `${t('detail.' + p.key)} ${p.count}`).join(' · ');
   return `<div class="seg" role="img" aria-label="${esc(label)}">${parts.filter(p => p.count).map(p => `<i style="flex:${p.count / total};background:${p.color}" title="${esc(t('detail.' + p.key))} ${p.count}"></i>`).join('')}</div>` +
@@ -227,7 +231,8 @@ function renderDashboard() {
   const budget = state.projects.reduce((s,p) => s+p.budget,0), used = state.usage_totals.tokens;
   const allocated = state.projects.reduce((s,p) => s+p.allocated,0);
   chartData.clear();
-  $('#main').innerHTML = heading(t('board.title'), t('board.subtitle', {name: esc(currentUser()?.name || '')}), `<a class="button" href="#report">${icon('doc')}${t('common.brief')}</a><button class="button primary" data-project="new">${t('common.newProject')}</button>`, t('board.eyebrow')) +
+  const name = state.tasks.find(task => task.username === actor.username)?.student || actor.username;
+  $('#main').innerHTML = heading(t('board.title'), t('board.subtitle', {name: esc(name)}), `<a class="button" href="#report">${icon('doc')}${t('common.brief')}</a><button class="button primary" data-project="new">${t('common.newProject')}</button>`, t('board.eyebrow')) +
     kpiRow() +
     `<div class="section-heading" id="projects"><h2>${t('dash.projects')} <span>${state.projects.length.toString().padStart(2,'0')}</span></h2><span class="muted">${t('dash.projectsNote')}</span></div><section class="project-grid" aria-label="${esc(t('dash.projectList'))}">${state.projects.map(projectCard).join('')}</section>
     ${boardChart()}
@@ -237,9 +242,6 @@ function renderDashboard() {
 }
 
 // ---------- Sign-in landing page ----------
-// Demo-only sign-in: any account name works and nothing is sent to the server. The demo account is
-// pre-filled so reviewers can simply press the button. The user is kept in localStorage 'ai4m-user'.
-const DEMO_ACCOUNT = {account: 'mentor@ai4pm.demo', password: 'ai4pm-demo'};
 // Developer credits. Names are proper nouns and stay as written; school / year / role go through i18n.
 // Avatars are local files (CSP blocks external images). A missing file falls back to the initials badge.
 const CREDITS = [
@@ -248,23 +250,6 @@ const CREDITS = [
   // TODO: avatar pending — add static/avatars/yanyutao.jpg, then set avatar: '/avatars/yanyutao.jpg'.
   {name: '严禹韬', initials: '禹韬', school: 'uni.buaa', year: 'year.b4', role: 'role.metacase', github: 'https://github.com/MycroftYan', avatar: null},
 ];
-const signedIn = () => document.documentElement.dataset.auth === 'in';
-function currentUser() { try { return JSON.parse(localStorage.getItem('ai4m-user') || 'null'); } catch { return null; } }
-function signIn(account) {
-  const name = !account || account === DEMO_ACCOUNT.account ? t('side.admin') : account.split('@')[0];
-  try { localStorage.setItem('ai4m-user', JSON.stringify({name, account})); } catch {}
-  document.documentElement.dataset.auth = 'in';
-  enteredPage = '';
-  if (location.hash !== '#dashboard') history.replaceState(null, '', '#dashboard');
-  applyShell(); dispatchEvent(new Event('resize')); render(); window.scrollTo(0, 0);
-}
-function signOut() {
-  try { localStorage.removeItem('ai4m-user'); } catch {}
-  document.documentElement.dataset.auth = 'out';
-  $$('dialog[open]').forEach(d => d.close());
-  enteredPage = ''; landingBuilt = false;
-  applyShell(); dispatchEvent(new Event('resize')); render(); window.scrollTo(0, 0);
-}
 // "Marquee light" credits: a seamless loop (the list is rendered twice; the copy is aria-hidden and
 // unfocusable), pauses on hover / focus, and becomes a static wrapped row under reduced motion.
 function creditCard(c, copy) {
@@ -279,30 +264,45 @@ function creditsMarquee() {
 document.addEventListener('error', event => {
   if (event.target.matches?.('.credit-avatar img')) event.target.parentElement.classList.add('no-img');
 }, true);
-let landingBuilt = false;
-function landingStats() {
-  if (!state) return [['—', t('hero.avgProgress')], ['—', t('hero.accepted')], ['—', t('hero.followUps')], ['—', t('hero.activeWeek')]].map(([v, l]) => `<div><strong>${v}</strong><span>${l}</span></div>`).join('');
-  const accepted = state.tasks.reduce((s,task) => s + acceptedOf(task).length, 0), criteria = state.tasks.reduce((s,task) => s + task.criteria.length, 0);
-  return [
-    [`${average(state.tasks.map(task => task.assessment?.progress || 0))}<small>%</small>`, t('hero.avgProgress')],
-    [`${accepted}<small> / ${criteria}</small>`, t('hero.accepted')],
-    [`${openIssues().length}`, t('hero.followUps')],
-    [`${state.tasks.filter(task => activityOf(task).week > 0).length}<small> / ${state.tasks.length}</small>`, t('hero.activeWeek')],
-  ].map(([value, label]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join('');
-}
-function renderLanding() {
+function renderLanding(errorMessage = '') {
   const landing = $('#landing');
-  // Built once per visit (and on language change) so 2-second syncs never reset what is typed in the form.
-  if (landingBuilt) { $('.hero-stats', landing).innerHTML = landingStats(); return; }
-  landingBuilt = true;
+  const oldForm = $('#login-form', landing);
+  const values = oldForm && new FormData(oldForm);
   landing.innerHTML = `<header class="landing-top"><span class="landing-logo" aria-label="AI4PM"><svg class="brand-mark" aria-hidden="true"><use href="#logo-mark"/></svg><svg class="landing-word" aria-hidden="true"><use href="#logo-word"/></svg></span><span class="prefs"><button class="pref-button" data-pref="lang" type="button"></button><button class="pref-button icon" data-pref="theme" type="button"></button></span></header>
-    <section class="page-heading hero-heading landing-hero"><span class="eyebrow">${t('dash.eyebrow')}</span><h1><span class="line">${t('dash.title')}</span></h1><p>${t('dash.subtitle')}</p>
-      <form class="login-card" id="login-form" autocomplete="on"><div class="login-head"><b>${t('login.title')}</b><span>${t('login.hint')}</span></div><div class="login-fields"><label class="field"><span>${t('login.account')}</span><input name="account" autocomplete="username" value="${esc(DEMO_ACCOUNT.account)}" maxlength="80"></label><label class="field"><span>${t('login.password')}</span><input name="password" type="password" autocomplete="current-password" value="${esc(DEMO_ACCOUNT.password)}" maxlength="80"></label><button class="button primary" type="submit">${t('login.submit')}${icon('arrow')}</button></div></form>
-      <div class="hero-stats">${landingStats()}</div></section>
-    ${creditsMarquee()}`;
-  $('#login-form').addEventListener('submit', event => { event.preventDefault(); signIn(event.currentTarget.elements.account.value.trim()); });
+    <section class="page-heading hero-heading landing-hero">
+      <h1><span class="line">${t('login.title')}</span></h1>
+      <form class="login-card" id="login-form" autocomplete="on">
+        <div class="login-fields">
+          <label class="field"><span>${t('login.account')}</span><input name="username" autocomplete="username" maxlength="80" required></label>
+          <label class="field"><span>${t('login.password')}</span><input name="password" type="password" autocomplete="current-password" maxlength="80" required></label>
+          <button class="button primary" type="submit">${t('login.submit')}${icon('arrow')}</button>
+        </div>
+        <p class="form-feedback" role="alert"></p>
+      </form>
+    </section>`;
+  const form = $('#login-form', landing);
+  if (values) {
+    form.elements.username.value = values.get('username') || '';
+    form.elements.password.value = values.get('password') || '';
+  }
+  const feedback = $('.form-feedback', form);
+  feedback.textContent = errorMessage;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = $('button', form);
+    button.disabled = true;
+    feedback.textContent = '';
+    try {
+      const result = await api('/api/login', Object.fromEntries(new FormData(form)));
+      await activateSession(result.actor);
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
   applyShell();
-  if (motionOK()) { const hero = $('.landing-hero', landing); hero.classList.add('enter'); $$('.hero-stats strong', hero).forEach(countUp); }
+  if (motionOK()) $('.landing-hero', landing).classList.add('enter');
 }
 
 // ---------- Members ----------
@@ -320,7 +320,7 @@ function openProject(id, selectedStudent = '') {
     event.preventDefault();const button=$('button[type="submit"]',form);button.disabled=true;
     try {
       const members=$$('[name="member"]:checked',form).filter(c=>!c.disabled).map(c=>({task_id:c.value,quota:Number($(`[data-quota="${c.value}"]`,form).value)}));
-      await api('/api/projects',{id:form.dataset.id||undefined,name:form.elements.name.value,description:form.elements.description.value,budget:Number(form.elements.budget.value),members});
+      await api('/api/projects',{id:form.dataset.id||undefined,revision:p.revision,name:form.elements.name.value,description:form.elements.description.value,budget:Number(form.elements.budget.value),members});
       $('#project-dialog').close();toast(t('dialog.saved'));await refresh(true);
     }catch(e){let error=$('.form-error',form);if(!error){error=document.createElement('p');error.className='form-error notice';error.setAttribute('role','alert');form.append(error);}error.textContent=e.message;}finally{button.disabled=false;}
   });
@@ -330,17 +330,67 @@ function openAssignment(taskId) {
   $('#project-content').innerHTML=`<button class="close-dialog" aria-label="${esc(t('common.close'))}">×</button><span class="eyebrow">${t('dialog.assignEyebrow')}</span><h2>${t('dialog.assignTitle', {name: esc(taskById(taskId).student)})}</h2><div class="assignment-options">${state.projects.map(p=>`<button class="button" data-assign-project="${esc(p.id)}" data-student="${taskId}">${esc(p.name)} →</button>`).join('')}<button class="button primary" data-assign-project="new" data-student="${taskId}">${t('common.newProject')}</button></div>`;
   $('#project-dialog').showModal();
 }
-
-// ---------- Usage ----------
+function syncImportExperiments() {
+  const select = $('#import-experiment');
+  if (!select) return;
+  const plans = state.experiments.map(plan => [plan.id, `${plan.student} · ${plan.title}`]);
+  const key = JSON.stringify(plans);
+  if (key === select.dataset.plans) return;
+  const selected = select.value;
+  select.replaceChildren(new Option(t('usage.keepOriginal'), ''), ...plans.map(([id, title]) => new Option(title, id)));
+  if (plans.some(([id]) => id === selected)) select.value = selected;
+  select.dataset.plans = key;
+}
 function renderUsage() {
   const records=state.records.filter(r=>usageFilter==='all'||r.project_id===usageFilter);
   const sample={namespace:'lab-gateway',records:[{type:2,request_id:'unique-request-id',username:'chenyinuo',model_name:'your-model',prompt_tokens:1200,completion_tokens:800,input:t('usage.sampleInput'),output:t('usage.sampleOutput')}]};
   $('#main').innerHTML=heading(t('usage.title'),t('usage.subtitle'),`<button class="button" id="sample-call" ${state.job.running?'disabled':''}>${icon('pulse')}${t('usage.replay')}</button>${runButton()}`,t('usage.eyebrow'))+
     `<section class="usage-summary"><div>${icon('pulse')}<span><b>${fmt(state.usage_totals.requests)}</b>${t('usage.records')}</span></div><div>${icon('doc')}<span><b>${fmt(state.usage_totals.with_content)}</b>${t('usage.withContent')}</span></div><div><i class="dot"></i><span>${modeTag()} · ${state.job.running?t('usage.analysing'):t('usage.autoAnalyse')}</span></div></section><div class="card logs-card"><div class="card-heading"><h2>${t('usage.details')}</h2><label class="filter-label">${t('usage.project')}<select id="usage-filter"><option value="all">${t('usage.allProjects')}</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${usageFilter===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label></div><div class="log-list">${records.map(r=>`<details class="log-record" data-collapse="log-${esc(r.id)}"><summary><span class="log-person">${esc(r.student)}<small>${esc(projectById(r.project_id)?.name || t('usage.archived'))} · ${esc(r.model)}</small></span><span class="log-amount">${fmt(r.tokens)}<small>Token</small></span><span class="log-status">${r.input_text||r.output_text?t('usage.hasTranscript'):t('usage.usageOnly')}</span><span class="log-time">${stamp(r.created_at)}</span><span class="fold-arrow">${icon('arrow')}</span></summary><div class="fold-content"><div class="record-meta"><span>${t('usage.source', {value: esc(r.source)})}</span><span>${t('usage.request', {value: esc(r.request_id || r.id)})}</span><span>${t('usage.tokens', {input: r.prompt_tokens===null?t('usage.notRecorded'):fmt(r.prompt_tokens), output: r.completion_tokens===null?t('usage.notRecorded'):fmt(r.completion_tokens)})}</span></div>${r.input_text||r.output_text?`<div class="transcript-grid"><section><span class="eyebrow">${t('usage.input')}</span><pre>${esc(r.input_text || t('usage.noInput'))}</pre></section><section><span class="eyebrow">${t('usage.output')}</span><pre>${esc(r.output_text || t('usage.noOutput'))}</pre></section></div><button class="text-button" data-detail="${esc(r.task_id)}">${t('usage.viewEvidence')}</button>`:`<p class="muted">${t('usage.usageOnlyNote')}</p>`}</div></details>`).join('')||`<div class="empty">${t('usage.empty')}</div>`}</div><div class="card-foot">${t('usage.foot')}</div></div><details class="card secondary-details" data-collapse="ingest"><summary>${t('usage.ingest')}<span>${t('usage.ingestAdmin')} ${icon('arrow')}</span></summary><div class="fold-content import-grid"><div><h3>${t('usage.gatewayTitle')}</h3><p class="muted">${t('usage.gatewayHelp')}</p><p class="muted">${t('usage.gatewayNote')}</p><details><summary>${t('usage.format')}</summary><pre class="code-example">${esc(JSON.stringify(sample,null,2))}</pre></details></div><form id="import-form"><label class="field"><span>${t('usage.namespace')}</span><input id="usage-namespace" required maxlength="80" value="new-api-lab"></label><label class="field"><span>${t('usage.file')}</span><input id="usage-file" type="file" accept=".json,application/json" required></label><button type="submit" class="button primary" id="import-usage">${t('usage.import')}</button><p class="muted">${t('usage.importLimit')}</p></form></div></details><details class="card secondary-details" data-collapse="events"><summary>${t('usage.events')}<span>${t('usage.eventsCount', {count: state.events.length})} ${icon('arrow')}</span></summary><div class="fold-content event-list">${state.events.map(e=>`<div><small>${stamp(e.created_at)} · ${esc(e.student || t('common.workspace'))}</small><p>${esc(e.message)}</p></div>`).join('')}</div></details>`;
   $('#usage-filter').addEventListener('change',e=>{usageFilter=e.target.value;renderUsage();});
+  for (const record of records) {
+    const log = $$('details.log-record').find(node => node.dataset.collapse === 'log-' + record.id);
+    if (record.called_at !== null && log) $('.log-time', log).textContent = stamp(new Date(record.called_at * 1000).toISOString());
+    if (record.experiment_id && log) {
+      const tag = document.createElement('span');
+      tag.textContent = t('usage.experimentLabel', {name: state.experiments.find(plan => plan.id === record.experiment_id)?.title || record.experiment_id});
+      $('.record-meta', log).append(tag);
+    }
+  }
+  if (actor.role !== 'mentor') {
+    $('#sample-call').remove();
+    $('details[data-collapse="ingest"]').remove();
+    return;
+  }
+  const experimentField = document.createElement('label');
+  experimentField.className = 'field';
+  experimentField.innerHTML = `${t('usage.experiment')}<select id="import-experiment"></select>`;
+  $('#import-usage').before(experimentField);
+  syncImportExperiments();
   $('#import-form').addEventListener('submit',async event=>{
     event.preventDefault();const button=$('#import-usage');button.disabled=true;
-    try {const file=$('#usage-file').files[0];if(file.size>1024*1024)throw new Error(t('usage.fileTooLarge'));const value=JSON.parse(await file.text());const result=await api('/api/usage/import',{namespace:$('#usage-namespace').value,records:Array.isArray(value)?value:value.records||value.data?.items});toast(t('usage.imported', {accepted: result.accepted, duplicates: result.duplicates, extracted: result.extracted}));await refresh(true);}catch(e){toast(e.message,true);}finally{button.disabled=false;}
+    try {
+      const file = $('#usage-file').files[0];
+      if (file.size > 1024 * 1024) throw new Error(t('usage.fileTooLarge'));
+      const value = JSON.parse(await file.text());
+      let entries = Array.isArray(value) ? value : value?.records || value?.data?.items;
+      if (!Array.isArray(entries)) throw new Error(t('usage.noRecordList'));
+      const plan = state.experiments.find(item => item.id === $('#import-experiment').value);
+      if (plan) {
+        const username = taskById(plan.task_id)?.username;
+        if (!entries.some(record => record?.type === 2 && record.username === username)) {
+          throw new Error(t('usage.noExperimentRecords'));
+        }
+        entries = entries.map(record => record?.type === 2 && record.username === username && !record.experiment_id
+          ? {...record, experiment_id: plan.id} : record);
+      }
+      const result = await api('/api/usage/import', {namespace:$('#usage-namespace').value,records:entries});
+      toast(t('usage.imported', {accepted: result.accepted, duplicates: result.duplicates, extracted: result.extracted}));
+      await refresh(true);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   });
   $('#sample-call').addEventListener('click',async event=>{
     const button=event.currentTarget;button.disabled=true;
@@ -354,35 +404,159 @@ function renderReport() {
   $('#main').innerHTML=heading(t('report.title'),t('report.subtitle'),`<button class="button" id="refresh-report">${icon('pulse')}${t('report.regenerate')}</button><a class="button primary" href="${slidesUrl('&download=1')}">${icon('upload')}${t('report.download')}</a>`,t('report.eyebrow'))+`<section class="presentation-card"><div class="presentation-toolbar"><span><i class="dot"></i>${t('report.toolbar')}</span><a class="text-button" href="${slidesUrl()}" target="_blank" rel="noopener">${t('report.newWindow')}</a></div><iframe id="report-frame" title="${esc(t('report.frameTitle'))}" src="${slidesUrl()}" allow="fullscreen"></iframe></section><p class="presentation-note">${t('report.note')}</p>`;
   $('#refresh-report').addEventListener('click',()=>{$('#report-frame').src=slidesUrl('&t='+Date.now());toast(t('report.regenerated'));});
 }
+function renderCriterion(task, criterion) {
+  const styles = {pass:'complete', pending:'review', missing:'pending', conflict:'review'};
+  const suggestion = criterion.suggestion;
+  const preferred = criterion.pending_evidence_id || criterion.evidence_id || suggestion?.evidence_id;
+  const sourceOptions = task.evidence.filter(item => item.eligible && (!item.criterion_id || item.criterion_id === criterion.id))
+    .map(item => `<option value="${esc(item.id)}" ${item.id === preferred ? 'selected' : ''}>${esc(item.title)} · ${esc(item.id)}</option>`).join('');
+  const reviewer = criterion.reviewer === 'quality_verifier' ? t('detail.verifier') : criterion.reviewer;
+  const review = actor.role === 'mentor' ? `<details class="review-details" data-detail-fold="review-${esc(criterion.id)}"><summary>${t('detail.review')}</summary>
+    ${operationForm('/api/review', t('detail.saveReview'),
+      `<input type="hidden" name="task_id" value="${esc(task.id)}"><input type="hidden" name="criterion_id" value="${esc(criterion.id)}">
+      <label class="field">${t('detail.decision')}<select name="decision"><option value="accept">${t('detail.accept')}</option><option value="reject">${t('detail.reject')}</option></select></label>
+      <label class="field">${t('detail.evidence')}<select name="evidence_id" required><option value="">${t('detail.chooseEvidence')}</option>${sourceOptions}</select></label>` +
+      field(t('detail.recordRef'), 'record_ref', `maxlength="240" placeholder="${esc(t('detail.recordPlaceholder'))}"`) +
+      field(t('detail.reason'), 'reason', 'required minlength="8" maxlength="500"'))}</details>` : '';
+  return `<details class="criterion" data-detail-fold="${esc(criterion.id)}"><summary><span>${esc(criterion.title)}<small>${t('detail.weight', {weight: criterion.weight})}</small></span>
+    <span class="status ${styles[criterion.status]}">${t('detail.' + criterion.status)}</span></summary>
+    <div class="fold-content"><p>${esc(criterion.reason)}</p>
+    ${reviewer ? `<p>${t('detail.checkedBy', {name: esc(reviewer)})}${criterion.record_ref ? ` · ${t('detail.originalRecord', {record: esc(criterion.record_ref)})}` : ''}</p>` : ''}
+    ${criterion.quote ? `<blockquote>${esc(criterion.quote)}</blockquote>
+    <button type="button" class="text-button" data-source="${esc(criterion.evidence_id)}">${t('detail.viewSource')}</button>` : ''}
+    ${criterion.pending_evidence_id ? `<p><button type="button" class="text-button" data-source="${esc(criterion.pending_evidence_id)}">${t('detail.pendingMaterial')}</button></p>` : ''}
+    ${suggestion ? `<details class="review-details" data-detail-fold="suggestion-${esc(criterion.id)}"><summary>${t('detail.suggestion')}</summary>
+      <p>${esc(suggestion.reason)}</p>${suggestion.quote ? `<blockquote>${esc(suggestion.quote)}</blockquote>` : ''}</details>` : ''}
+    ${review}</div></details>`;
+}
 
-// ---------- Detail dialog ----------
+function renderMaterial(task, item) {
+  const sources = {student:t('detail.originStudent'), mentor:t('detail.originMentor'), call:t('detail.originCall'), sample:t('detail.originSample')};
+  const reviews = item.reviews || [];
+  return `<details class="evidence-card" data-detail-fold="${esc(item.id)}" id="source-${esc(item.id)}">
+    <summary>${esc(item.title)}</summary><div class="fold-content">
+    <p class="citation">${sources[item.origin] || t('detail.originHistory')} · ${esc(item.source)} · ${esc(item.id)}${item.eligible ? '' : ' · ' + t('detail.referenceOnly')}</p>
+    ${item.quality_rate != null ? `<p>${t('detail.rate', {rate: esc(item.quality_rate)})}</p>` : ''}
+    <pre>${esc(item.content)}</pre>
+    ${reviews.length ? reviews.map(check => {
+      const title = task.criteria.find(row => row.id === check.criterion_id)?.title;
+      return `<p><b>${esc(title)} · ${check.decision === 'accept' ? t('detail.pass') : t('detail.returned')}</b> · ${esc(check.reason)}
+      ${check.record_ref ? `<br>${t('detail.originalRecord', {record: esc(check.record_ref)})}` : ''}</p>`;
+    }).join('') : item.eligible ? `<p>${t('detail.materialPending')}</p>` : ''}</div></details>`;
+}
+
+const detailRevision = task => [task.run_id, task.assessment_error?.run_id, task.evidence.length].join(':');
 function openDetail(id) {
-  const task=taskById(id);if(!task)return;const a=task.assessment;
-  $('#detail-content').innerHTML=`<div class="detail-head"><button class="close-dialog" aria-label="${esc(t('common.close'))}">×</button><span class="eyebrow">${t('detail.eyebrow')}</span><h2>${esc(task.title)}</h2><p class="muted">${esc(task.student)} · ${esc(task.role)} · ${a?.engine==='llm'?t('mode.llm'):t('mode.offline')}</p><div class="detail-stats"><div><strong>${acceptedOf(task).length}<small> / ${task.criteria.length}</small></strong><span>${t('detail.accepted')}</span></div><div><strong>${a?.progress || 0}<small>%</small></strong><span>${t('detail.coverage')}</span></div><div><strong>${task.evidence.length}</strong><span>${t('detail.sources')}</span></div></div></div><div class="detail-body"><p class="muted">${t('detail.explain')}</p>${a?.fallback?`<div class="notice">${t('detail.fallback', {reason: esc(a.fallback)})}</div>`:''}${(a?.criteria||[]).map(c=>`<details class="criterion"><summary><span>${esc(c.title)}<small>${t('detail.weight', {weight: c.weight})}</small></span><span class="status ${c.status==='pass'?'complete':c.status==='conflict'?'review':'pending'}">${t('detail.' + c.status)}</span></summary><div class="fold-content"><p>${esc(c.reason)}</p>${c.quote?`<blockquote>${esc(c.quote)}</blockquote><p class="citation">${t('detail.citation', {id: esc(c.evidence_id)})} · ${c.human_review?t('detail.mentorReview'):t('detail.confidence', {value: Math.round(c.confidence*100)})}</p>`:`<p class="muted">${t('detail.noEvidence')}</p>`}<details class="review-details"><summary>${t('detail.review')}</summary><form class="review-form" data-task="${task.id}" data-criterion="${esc(c.id)}"><label class="field"><span>${t('detail.decision')}</span><select name="decision"><option value="accept">${t('detail.accept')}</option><option value="reject">${t('detail.reject')}</option></select></label><label class="field"><span>${t('detail.evidence')}</span><select name="evidence_id"><option value="">${t('detail.chooseEvidence')}</option>${task.evidence.map(e=>`<option value="${esc(e.id)}">${esc(e.title)}</option>`).join('')}</select></label><label class="field"><span>${t('detail.reason')}</span><input name="reason" minlength="8" maxlength="500" required></label><button class="button small" type="submit">${t('detail.saveReview')}</button></form></details></div></details>`).join('')}<details class="source-details"><summary>${t('detail.allSources')}<span>${t('detail.sourceCount', {count: task.evidence.length})} ${icon('arrow')}</span></summary><div class="fold-content">${task.evidence.map(e=>`<details class="evidence-card"><summary>${esc(e.title)}</summary><div class="fold-content"><p class="citation">${esc(e.source)} · ${stamp(e.created_at)} · ${esc(e.id)}</p><pre>${esc(e.content)}</pre></div></details>`).join('')||`<p class="muted">${t('detail.waitingSources')}</p>`}</div></details><p class="citation">${stamp(task.assessed_at)} · ${esc(task.run_id)}<br>${t('detail.disclaimer')}</p></div>`;
-  $$('.review-form').forEach(form=>form.addEventListener('submit',async event=>{
-    event.preventDefault();const button=$('button',form);button.disabled=true;
-    try{await api('/api/review',{...Object.fromEntries(new FormData(form)),task_id:form.dataset.task,criterion_id:form.dataset.criterion});$('#detail-dialog').close();toast(t('detail.reviewSaved'));await refresh(true);}catch(e){toast(e.message,true);}finally{button.disabled=false;}
-  }));
-  if(!$('#detail-dialog').open)$('#detail-dialog').showModal();
+  if (!state) return;
+  const task = taskById(id);
+  if (!task) return;
+  const dialog = $('#detail-dialog');
+  const openFolds = dialog.open && dialog.dataset.task === id ?
+    $$('details[open][data-detail-fold]', dialog).map(item => item.dataset.detailFold) : [];
+  dialog.dataset.task = id;
+  dialog.dataset.revision = detailRevision(task);
+  const a = task.assessment;
+  const failure = task.assessment_error;
+  const criterionOptions = task.criteria.map(item => `<option value="${esc(item.id)}">${esc(item.title)}</option>`).join('');
+  const rate = task.criteria.some(item => item.id === 't2-c2') ?
+    `<label class="field" data-quality-field hidden>${t('detail.measuredRate')}<input name="quality_rate" type="number" min="0" max="100" step="0.1" disabled></label>` : '';
+  const material = operationForm('/api/evidence', t('detail.submit'),
+    `<input type="hidden" name="task_id" value="${esc(task.id)}">` +
+    `<label class="field">${t('detail.criterion')}<select name="criterion_id" required><option value="">${t('detail.chooseCriterion')}</option>${criterionOptions}</select></label>` +
+    field(t('detail.materialTitle'), 'title', 'required minlength="2" maxlength="120"') +
+    field(t('detail.source'), 'source', `required maxlength="80" placeholder="${esc(t('detail.sourcePlaceholder'))}"`) + rate +
+    notesField(t('detail.originalText'), 'content', 'required minlength="20" maxlength="6000"'), 'data-submission');
+  $('#detail-content').innerHTML = `
+    <div class="detail-head"><button class="close-dialog" aria-label="${esc(t('common.close'))}">×</button>
+      <h2>${esc(task.title)}</h2><p class="muted">${esc(task.student)} · ${a?.engine === 'llm' ? t('mode.llm') : t('mode.offline')}</p>
+      <div class="detail-stats"><div><strong>${acceptedOf(task).length}<small> / ${task.criteria.length}</small></strong><span>${t('detail.pass')}</span></div>
+      <div><strong>${a?.progress ?? '—'}<small>%</small></strong><span>${t('detail.coverage')}</span></div>
+      <div><strong>${task.evidence.length}</strong><span>${t('detail.evidence')}</span></div></div>
+    </div>
+    <div class="detail-body">
+      ${failure ? `<div class="notice" role="status">${t('detail.suggestionFailed', {reason: esc(failure.message)})}
+        <button type="button" class="button small" data-retry="${esc(task.id)}">${t('detail.retry')}</button></div>` : ''}
+      <details class="source-details" data-detail-fold="submit"><summary>${t('detail.submitSection')}</summary><div class="fold-content">${material}</div></details>
+      <p><a class="text-button" href="#actions" data-task-help="${esc(task.id)}">${t('detail.help')}</a></p>
+      ${(a?.criteria || []).map(item => renderCriterion(task, item)).join('')}
+      <details class="source-details" id="task-sources" data-detail-fold="sources"><summary>${t('detail.allSources')} <span>${t('detail.sourceCount', {count: task.evidence.length})}</span></summary>
+        <div class="fold-content">${task.evidence.map(item => renderMaterial(task, item)).join('') || `<p class="muted">${t('detail.waitingSources')}</p>`}
+        </div></details>
+      <p class="citation">${t('detail.assessedAt', {time: stamp(task.assessed_at)})} · ${esc(task.run_id)}</p>
+    </div>`;
+  const qualityField = $('[data-quality-field]', dialog);
+  if (qualityField) $('form[data-submission] [name=criterion_id]', dialog).addEventListener('change', event => {
+    qualityField.hidden = event.target.value !== 't2-c2';
+    $('input', qualityField).disabled = qualityField.hidden;
+  });
+  $$('[data-detail-fold]', dialog).forEach(item => item.open = openFolds.includes(item.dataset.detailFold));
+  if (!dialog.open) dialog.showModal();
   if(motionOK())$$('#detail-dialog .detail-stats strong').forEach(countUp);
 }
 
-// ---------- Rendering ----------
+function clearWorkArea() {
+  state = null;
+  chartData.clear();
+  $('#chart-tip').hidden = true;
+  $('#chart-tip').replaceChildren();
+  $('#toast').className = '';
+  $('#toast').replaceChildren();
+  currentPage = signature = enteredPage = '';
+  usageFilter = 'all';
+  delete document.body.dataset.page;
+  revealer?.disconnect();
+  meetingDraft = null;
+  meetingNotes = preferredTask = '';
+  $$('dialog[open]').forEach(dialog => dialog.close());
+  $('#detail-content').replaceChildren();
+  $('#project-content').replaceChildren();
+  $('#main').replaceChildren();
+}
+
+function showLogin(errorMessage = '') {
+  actor = null;
+  syncKey = 'sync.connecting';
+  clearWorkArea();
+  document.documentElement.dataset.auth = 'out';
+  document.body.dataset.page = 'landing';
+  $('#landing').replaceChildren();
+  renderLanding(errorMessage);
+  dispatchEvent(new Event('resize'));
+  heroStart();
+  window.scrollTo(0, 0);
+}
+
+const allowedPage = page => actor && (actor.role === 'admin' ? page === 'actions' : actor.role === 'mentor' || page !== 'report');
+function displayIdentity(person) {
+  actor = person;
+  document.documentElement.dataset.auth = 'in';
+  $('#landing').replaceChildren();
+  $$('nav a[data-page]').forEach(link => link.hidden = !allowedPage(link.dataset.page));
+  applyShell();
+  dispatchEvent(new Event('resize'));
+}
+
+async function activateSession(person) {
+  displayIdentity(person);
+  await refresh(true);
+}
+
 function render(preserve = false) {
-  // Signed out: only the landing page (outside #main) is shown; the app shell is hidden by CSS.
-  if(!signedIn()){document.body.dataset.page='landing';heroStart();renderLanding();return;}
-  const page=PAGES.includes(location.hash.slice(1))?location.hash.slice(1):'dashboard';
+  if (!actor || !state) return;
+  const requested = location.hash.slice(1);
+  const page = PAGES.includes(requested) && allowedPage(requested) ? requested :
+    actor.role === 'admin' ? 'actions' : 'dashboard';
   const openKeys=preserve&&page===currentPage ? $$('details[open][data-collapse]').map(d=>d.dataset.collapse) : [];
   currentPage=page;
   $$('nav a[data-page]').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);a.setAttribute('aria-current',a.dataset.page===page?'page':'false');});
   $('#breadcrumb-page').textContent=t('nav.' + page);
   moveNavIndicator();
-  if(!state)return;
-  // Entry animations play only when the user arrives on a page, never on background data re-renders.
+  // 只在进入页面时播放进场动画。
   const entering=page!==enteredPage;enteredPage=page;
   document.body.dataset.page=page;heroStart();
   revealer?.disconnect();
-  ({dashboard:renderDashboard,members:renderMembers,usage:renderUsage,report:renderReport})[page]();
+  ({dashboard:renderDashboard,members:renderMembers,usage:renderUsage,actions:renderActions,report:renderReport})[page]();
+  if (actor.role !== 'mentor') $$('#main [data-project], #main [data-assign], #main a[href="#report"]').forEach(node => node.remove());
   $$('details[data-collapse]').forEach(d=>{if(openKeys.includes(d.dataset.collapse))d.open=true;});
   if(entering&&motionOK())animateEntry();
 }
@@ -403,7 +577,8 @@ function applyShell() {
     button.innerHTML = icon(theme === 'dark' ? 'sun' : 'moon');
     button.title = t(theme === 'dark' ? 'prefs.toLight' : 'prefs.toDark'); button.setAttribute('aria-label', button.title);
   });
-  const user = currentUser(), name = user?.name || t('side.admin');
+  const roles = {mentor:t('side.mentor'), student:t('side.student'), admin:t('side.admin')};
+  const name = actor ? `${roles[actor.role]} · ${actor.username}` : '';
   $$('[data-user-name]').forEach(el => el.textContent = name);
   $$('[data-user-initial]').forEach(el => el.textContent = name.slice(0, 1).toUpperCase());
   // The footer credits live outside #main, so they are rebuilt only here (language change), never by polling.
@@ -412,10 +587,14 @@ function applyShell() {
 }
 function setPreference(key, value) {
   try { localStorage.setItem('ai4m-' + key, value); } catch {}
-  if (key === 'lang') { lang = value; document.documentElement.lang = value === 'en' ? 'en' : 'zh-CN'; landingBuilt = false; }
+  if (key === 'lang') { lang = value; document.documentElement.lang = value === 'en' ? 'en' : 'zh-CN'; }
   if (key === 'theme') { theme = value; document.documentElement.dataset.theme = value; }
-  applyShell();
-  if (state) render(true);
+  if (actor) {
+    applyShell();
+    render(true);
+  } else {
+    renderLanding($('#login-form .form-feedback')?.textContent || '');
+  }
   heroRedraw();
 }
 
@@ -473,34 +652,97 @@ document.addEventListener('pointermove',event=>{
     card.style.setProperty('--ry',((x/r.width-.5)*5).toFixed(2)+'deg');
   }
 },{passive:true});
-
-// ---------- Data sync ----------
-async function refresh(force = false) {
-  if(polling)return;polling=true;
-  try {
-    const next=await api('/api/state');
-    const nextSignature=JSON.stringify([next.projects,next.tasks.map(t=>[t.id,t.run_id,t.tokens]),next.job,next.records,next.events[0]?.id,next.activity?.end]);
-    const changed=signature!==nextSignature, wasRunning=state?.job.running;
-    state=next;
-    syncKey='sync.ok';$('#sync-label').textContent=t(syncKey);$('#connection-dot').classList.remove('offline');
-    // Do not destroy in-progress form edits or reset the presentation on background refresh.
-    const editing=$('form input:focus, form select:focus')||$('#usage-file')?.files.length;
-    if(!currentPage||force||(changed&&!editing&&currentPage!=='report')){render(true);signature=nextSignature;}
-    if(wasRunning&&!state.job.running){toast(state.job.error||t('run.done'),Boolean(state.job.error));}
-  }catch(e){syncKey='sync.retry';$('#sync-label').textContent=t(syncKey);$('#connection-dot').classList.add('offline');if(!state)$('#main').innerHTML=`<div class="card empty">${t('sync.waiting')}</div>`;}finally{polling=false;}
+function refresh(force = false) {
+  if (!actor) return Promise.resolve();
+  if (polling) return force ? polling.then(() => refresh(true)) : polling;
+  const session = actor;
+  polling = (async () => {
+    try {
+      const next = await api('/api/state');
+      if (actor !== session) return;
+      if (next.actor.username !== actor.username || next.actor.role !== actor.role) {
+        clearWorkArea();
+        displayIdentity(next.actor);
+      }
+      const nextSignature = JSON.stringify([next.projects, next.tasks.map(t => [t.id, detailRevision(t), t.tokens]),
+        next.job, next.records, next.events[0]?.id, next.meeting_actions, next.resource_requests,
+        next.quota_requests, next.experiments, next.usage_alerts, next.activity]);
+      const changed = signature !== nextSignature, wasRunning = state?.job.running;
+      state = next;
+      syncKey = 'sync.ok';
+      $('#sync-label').textContent = t(syncKey);
+      $('#connection-dot').classList.remove('offline');
+      // 轮询时保留正在编辑的表单。
+      const fields = 'form:focus-within, form[data-dirty]';
+      const dialog = $('#detail-dialog[open]');
+      const editing = $(fields, $('#main')) || $('#usage-file')?.files.length;
+      if (!currentPage || force || (changed && !editing && currentPage !== 'report')) {
+        render(true);
+        signature = nextSignature;
+      }
+      syncImportExperiments();
+      const task = dialog && taskById(dialog.dataset.task);
+      if (task && !$(fields, dialog) && dialog.dataset.revision !== detailRevision(task)) openDetail(task.id);
+      if (wasRunning && !state.job.running) toast(state.job.error || t('run.done'), Boolean(state.job.error));
+    } catch (error) {
+      if (actor !== session) return;
+      if (error.status === 401) showLogin();
+      else {
+        syncKey = 'sync.retry';
+        $('#sync-label').textContent = t(syncKey);
+        $('#connection-dot').classList.add('offline');
+        if (!state) $('#main').innerHTML = `<div class="card empty">${t('sync.waiting')}</div>`;
+      }
+    } finally {
+      polling = false;
+    }
+  })();
+  return polling;
 }
 document.addEventListener('click',async event=>{
   const target=event.target.closest('button,a');if(!target)return;
   try {
     if(target.dataset.pref==='lang')setPreference('lang',lang==='zh'?'en':'zh');
     if(target.dataset.pref==='theme')setPreference('theme',theme==='dark'?'light':'dark');
-    if(target.hasAttribute('data-logout'))signOut();
+    if (target.hasAttribute('data-logout')) {
+      target.disabled = true;
+      try {
+        await api('/api/logout', {});
+        showLogin();
+      } finally {
+        target.disabled = false;
+      }
+      return;
+    }
     if(target.dataset.scroll)document.getElementById(target.dataset.scroll)?.scrollIntoView({behavior:motionOK()?'smooth':'auto',block:'start'});
     if(target.classList.contains('close-dialog')||target.classList.contains('close-dialog-button'))target.closest('dialog').close();
     if(target.dataset.project)openProject(target.dataset.project);
     if(target.dataset.assign)openAssignment(target.dataset.assign);
     if(target.dataset.assignProject){$('#project-dialog').close();openProject(target.dataset.assignProject,target.dataset.student);}
-    if(target.dataset.detail)openDetail(target.dataset.detail);
+    if(target.dataset.detail) {
+      await refresh();
+      openDetail(target.dataset.detail);
+    }
+    if(target.dataset.source) {
+      const source = document.getElementById('source-' + target.dataset.source);
+      if (source) {
+        $('#task-sources').open = source.open = true;
+        source.scrollIntoView({block:'nearest'});
+      }
+    }
+    if(target.dataset.taskHelp) {
+      preferredTask = target.dataset.taskHelp;
+      $('#detail-dialog').close();
+    }
+    if(target.dataset.retry) {
+      target.disabled = true;
+      try {
+        await api('/api/run', {task_id:target.dataset.retry});
+        $('#detail-dialog').close();
+        toast(t('run.started'));
+        await refresh(true);
+      } finally { target.disabled = false; }
+    }
     if(target.hasAttribute('data-run')){target.disabled=true;try{await api('/api/run',{});toast(t('run.started'));await refresh(true);}finally{target.disabled=false;}}
   }catch(e){toast(e.message,true);}
 });
@@ -564,5 +806,14 @@ const heroStart = (() => {
   return () => { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } };
 })();
 window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0);});
-applyShell();
-refresh();setInterval(()=>refresh(),2000);
+document.addEventListener('input', event => {
+  const form = event.target.closest('form[data-operation]');
+  if (form) form.dataset.dirty = '';
+});
+if (location.protocol === 'file:') {
+  location.replace('http://127.0.0.1:8765/' + location.hash);
+} else {
+  api('/api/session').then(result => result.actor ? activateSession(result.actor) : showLogin())
+    .catch(error => showLogin(error.message));
+  setInterval(() => refresh(), 2000);
+}
