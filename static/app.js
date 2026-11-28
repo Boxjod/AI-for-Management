@@ -280,6 +280,7 @@ function showLogin() {
   actor = null;
   clearWorkArea();
   $('#logout').hidden = true;
+  $('.shell > footer').hidden = true;
   $('#profile-mark').textContent = '未';
   $('#profile-label').textContent = '请登录';
   $('#breadcrumb-page').textContent = '登录';
@@ -291,7 +292,6 @@ function showLogin() {
       ${field('访问密码', 'password', 'type="password" required autocomplete="current-password"')}
       <p class="form-feedback" role="alert"></p><button class="button primary" type="submit">登录</button>
     </form>
-    <p class="muted">本地访问密码保存在数据库旁的 <code>.access.json</code> 文件。导师账号为 <code>mentor</code>，管理员账号为 <code>admin</code>，学生使用自己的成员账号。</p>
     </section>`;
   $('#login-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -316,6 +316,7 @@ function displayIdentity(person) {
   $('#profile-label').textContent = `${roles[actor.role]} · ${actor.username}`;
   $('#profile-mark').textContent = roles[actor.role][0];
   $('#logout').hidden = false;
+  $('.shell > footer').hidden = false;
   $$('nav a[data-page]').forEach(link => link.hidden = !allowedPage(link.dataset.page));
 }
 
