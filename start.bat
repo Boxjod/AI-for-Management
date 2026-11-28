@@ -13,7 +13,7 @@ if errorlevel 1 (
     "%PYTHON%" -m pip install -r requirements.txt
     if errorlevel 1 goto failed
 )
-echo AI4M: http://127.0.0.1:8765
+echo AI4PM: http://127.0.0.1:8765
 "%PYTHON%" app.py
 :failed
 pause

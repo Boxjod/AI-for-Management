@@ -10,5 +10,5 @@ if ($LASTEXITCODE -ne 0) {
     & $projectPython -m pip install -r requirements.txt
     if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 }
-Write-Host 'AI4M: http://127.0.0.1:8765 (default port)'
+Write-Host 'AI4PM: http://127.0.0.1:8765 (default port)'
 & $projectPython app.py

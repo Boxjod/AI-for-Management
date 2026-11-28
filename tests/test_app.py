@@ -255,6 +255,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(SCRIPT_HASH, response.headers['Content-Security-Policy'])
         self.assertIn("frame-ancestors 'self'", response.headers['Content-Security-Policy'])
 
+    def test_report_language_and_theme_are_whitelisted(self):
+        english = self.client.get('/api/report/slides?lang=en&theme=light').get_data(as_text=True)
+        self.assertIn('<html lang="en" data-theme="light">', english)
+        self.assertIn('Fullscreen', english)
+        self.assertNotIn('全屏放映', english)
+        # Unknown values fall back to Chinese / dark instead of being echoed into the page.
+        fallback = self.client.get('/api/report/slides?lang=<x>&theme="dim"').get_data(as_text=True)
+        self.assertIn('<html lang="zh-CN" data-theme="dark">', fallback)
+        self.assertNotIn('<x>', fallback)
+
+    def test_activity_heatmap_combines_history_with_real_records(self):
+        activity = self.state()['activity']
+        self.assertEqual(activity['days'], 182)
+        self.assertTrue(activity['includes_demo_history'])
+        self.assertEqual(set(activity['by_task']), {t['id'] for t in self.state()['tasks']})
+        before = activity['by_task']['t2'].get(activity['end'], 0)
+        payload = json.loads((Path(__file__).resolve().parents[1] / 'static/sample-calls.json').read_text(encoding='utf-8'))
+        self.client.post('/api/usage/ingest', json=payload)
+        self.idle()
+        after = self.state()['activity']['by_task']['t2'].get(activity['end'], 0)
+        self.assertGreater(after, before)
+        # Demo history is deterministic, so a reset reproduces the same heatmap.
+        history = {k: v for k, v in self.state()['activity']['by_task']['t1'].items() if k != activity['end']}
+        self.assertEqual(self.client.post('/api/reset', json={'confirmation': 'RESET_DEMO'}).status_code, 200)
+        self.idle()
+        again = {k: v for k, v in self.state()['activity']['by_task']['t1'].items() if k != activity['end']}
+        self.assertEqual(history, again)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

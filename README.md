@@ -1,4 +1,4 @@
-# AI4M · 科研小组进度督导智能体
+# AI4PM · 科研小组进度督导智能体
 
 面向河套学院秋令营题目四的第一版可运行作品：**提交成果 → 逐项验收 → 进度判定 → 异常待办 → 补充材料 / 导师复核 → 自动复评 → 组会简报**。
 
@@ -82,6 +82,7 @@ New API 官方路由中，`/api/log/self` 获取当前用户日志，`/api/log/`
 ```powershell
 python -m unittest discover -s tests -v
 node --check static/app.js
+node tests/check_i18n.js
 ```
 
 浏览器端验证为可选开发依赖，不影响应用运行：

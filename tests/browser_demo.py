@@ -36,7 +36,12 @@ def run():
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
                 page.goto('http://127.0.0.1:8766')
+                # Demo sign-in: the account is pre-filled, so one click enters the board.
+                expect(page.locator('#login-form')).to_be_visible()
+                expect(page.locator('#landing .credit')).to_have_count(6)  # 3 developers, rendered twice for the seamless marquee
+                page.get_by_role('button', name='进入看板').click()
                 expect(page.locator('.project-card')).to_have_count(3)
+                expect(page.locator('.kpi')).to_have_count(4)
                 expect(page.locator('details[open]')).to_have_count(0)
                 assert page.get_by_text('提交工作成果').count() == 0
                 page.screenshot(path=str(OUT / 'dashboard-desktop.png'), full_page=True)
