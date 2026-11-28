@@ -17,8 +17,8 @@ from app import create_app
 from auth_support import authenticated_client
 from feishu_approvals import ApprovalWorker, quota_card, sdk_send_card
 from operations import classify_upstream
-from ops_backup import backup
-from ops_watchdog import Watchdog
+from scripts.ops_backup import backup
+from scripts.ops_watchdog import Watchdog
 from student_listener import StudentOnly
 from upstream_fixture import KEY, mock_upstream
 
@@ -281,12 +281,12 @@ class CardAndMonitorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'watchdog.json'
             monitor=Watchdog('http://127.0.0.1:8765','synthetic-test',path)
-            with patch('ops_watchdog.request.build_opener') as opener:
+            with patch('scripts.ops_watchdog.request.build_opener') as opener:
                 opener.return_value.open.side_effect=URLError('down')
                 self.assertFalse(monitor.tick())
             monitor=Watchdog('http://127.0.0.1:8765','synthetic-test',path)
             self.assertTrue(monitor.state['down_since'])
-            with patch('ops_watchdog.request.build_opener') as opener,patch('ops_watchdog.bridge_call') as bridge:
+            with patch('scripts.ops_watchdog.request.build_opener') as opener,patch('scripts.ops_watchdog.bridge_call') as bridge:
                 opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{"ok":true}'
                 bridge.side_effect=TimeoutError()
                 self.assertTrue(monitor.tick())

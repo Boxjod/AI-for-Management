@@ -10,7 +10,7 @@ from flask import jsonify, request
 
 
 DURATION = 30 * 60
-SCENARIOS = json.loads(Path(__file__).with_name('simulation_scenarios.json').read_text(encoding='utf-8'))
+SCENARIOS = json.loads((Path(__file__).resolve().parent / 'examples' / 'simulation_scenarios.json').read_text(encoding='utf-8'))
 STUDENTS = SCENARIOS['students']
 # Each accepted result contains the actual rubric terms; generated code alone earns no credit.
 DELIVERIES = {

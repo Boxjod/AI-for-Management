@@ -255,7 +255,7 @@ rg -n 'usage/ingest|prompt_tokens|completion_tokens' app.py workspace.py
 
 ## 9. 如何与本项目的 Token 管理平台配合
 
-以下描述依据当前 [项目 README](../README.md)，用于说明本地原型的能力边界；平台升级后应同步修订。
+以下描述依据当前 [使用指南](../使用指南.md)，用于说明本地原型的能力边界；平台升级后应同步修订。
 
 | 当前能力或边界 | 培训中的用法 |
 | --- | --- |
