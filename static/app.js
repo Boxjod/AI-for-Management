@@ -47,13 +47,13 @@ function projectCard(p, index) {
 function renderDashboard() {
   const budget = state.projects.reduce((s,p) => s+p.budget,0), used = state.usage_totals.tokens;
   const allocated = state.projects.reduce((s,p) => s+p.allocated,0);
-  $('#main').innerHTML = heading('把 Token，变成研究进展。','分配项目资源，自动读取成员调用，让有价值的信息自然浮现。',`<a class="button" href="#report">${icon('doc')}组会简报</a><button class="button primary" data-project="new">＋ 新建项目</button>`,'A LITTLE FOCUS. MORE PROGRESS.') +
+  $('#main').innerHTML = heading('把 Token，变成<em>研究进展</em>。','分配项目资源，自动读取成员调用，让有价值的信息自然浮现。',`<a class="button" href="#report">${icon('doc')}组会简报</a><button class="button primary" data-project="new">＋ 新建项目</button>`,'A LITTLE FOCUS. MORE PROGRESS.') +
     `<section class="overview-strip" aria-label="资源概览"><div><span>项目总额度</span><strong>${compact(budget)}<small>Token</small></strong><p>${state.projects.length} 个研究项目 · ${state.allocations.length} 位已分配学生</p></div><div><span>已使用 Token</span><strong>${compact(used)}<small>/ ${budget ? (used/budget*100).toFixed(1) : '0'}%</small></strong><p>${state.usage_totals.requests} 条用量记录 · ${state.usage_totals.with_content} 条含正文</p></div><div><span>待分配给学生</span><strong>${compact(Math.max(0,budget-allocated))}<small>Token</small></strong><p>已分配 ${compact(allocated)} · <a href="#members">调整额度 ↗</a></p></div><div class="overview-art" aria-hidden="true"><span>↗</span><small>IDEAS INTO<br>PROGRESS.</small></div></section>
     <div class="section-heading"><h2>进行中的项目 <span>${state.projects.length.toString().padStart(2,'0')}</span></h2><span class="muted">资源有边界，探索有空间。</span></div><section class="project-grid" aria-label="项目列表">${state.projects.map(projectCard).join('')}</section>
     <section class="insights card"><div class="section-heading"><div><span class="eyebrow">FROM CONVERSATIONS TO INSIGHTS</span><h2>${icon('spark')} 研究洞察</h2></div><div class="heading-actions"><span class="mode-tag">${modeTag()}</span>${runButton()}</div></div><div class="insight-flow"><span>成员使用模型</span><b>→</b><span>读取输入 / 输出</span><b>→</b><span>提取项目进展</span><b>→</b><span>生成组会简报</span></div><p class="insight-note">${state.job.running ? esc(state.job.message) : '含正文的调用记录接入后自动分析，学生无需另行提交证据。'}${state.engine === 'offline' ? ' 当前使用离线规则，可接入大模型进行语义分析。' : ''}</p><details data-collapse="insights"><summary>展开采纳统计与待跟进信息<span>${openIssues().length} 项待跟进 ${icon('arrow')}</span></summary><div class="fold-content"><div class="insight-grid">${state.tasks.map(t=>`<div class="insight-item"><div>${avatar(t,state.tasks.indexOf(t))}<b>${esc(t.student)}</b>${status(t.assessment?.status || 'pending')}</div><p>${esc(t.title)}</p><button class="text-button" data-detail="${t.id}">${acceptedOf(t).length} / ${t.criteria.length} 项采纳 · 查看原文 ↗</button></div>`).join('')}</div><div class="issue-list">${openIssues().map(i=>`<div><span>${esc(i.student)} · ${esc(i.title)}</span><p>${esc(i.action)}</p></div>`).join('') || '<p class="muted">当前没有待跟进事项。</p>'}</div></div></details></section>`;
 }
 function renderMembers() {
-  $('#main').innerHTML = heading('合适的资源，交给合适的人。','按项目分配学生与 Token 额度，集中查看使用情况。', '<button class="button primary" data-project="new">＋ 新建项目</button>', 'PEOPLE & ALLOCATION') +
+  $('#main').innerHTML = heading('合适的资源，交给<em>合适的人</em>。','按项目分配学生与 Token 额度，集中查看使用情况。', '<button class="button primary" data-project="new">＋ 新建项目</button>', 'PEOPLE & ALLOCATION') +
     `<div class="card member-card"><div class="card-heading"><h2>学生与额度 <span class="muted">${state.tasks.length} 人</span></h2><span class="muted">当前额度周期 · 累计记录</span></div><div class="table-scroll"><table><thead><tr><th>学生</th><th>所属项目</th><th>已用 / 分配 Token</th><th>分配状态</th><th>管理</th></tr></thead><tbody>${state.tasks.map(t=>{const a=state.allocations.find(a=>a.task_id===t.id), p=a&&projectById(a.project_id);return `<tr><td><div class="person">${avatar(t,state.tasks.indexOf(t))}<span><b>${esc(t.student)}</b><small>${esc(t.role)}</small></span></div></td><td>${p?esc(p.name):'<span class="muted">未分配</span>'}</td><td class="token-cell"><b>${fmt(a?.used ?? t.tokens)}</b><small> / ${a?fmt(a.quota):'—'}</small>${a?meter(a.used,a.quota):''}</td><td><span class="status ${!a?'pending':a.used>a.quota?'review':'complete'}">${!a?'待分配':a.used>a.quota?'已超额':'额度正常'}</span></td><td>${p?`<button class="text-button" data-project="${esc(p.id)}">调整分配 ↗</button>`:`<button class="text-button" data-assign="${t.id}">分配项目 ↗</button>`}</td></tr>`;}).join('')}</tbody></table></div></div><div class="quiet-note">${icon('doc')}额度用于项目预算与超额提醒；当前未连接上游网关的强制限额。历史用量保留在调用发生时的项目。</div><details class="card secondary-details" data-collapse="allocation-details"><summary>项目额度明细与账号映射<span>${icon('arrow')}</span></summary><div class="fold-content"><div class="allocation-list">${state.projects.map(p=>`<div><b>${esc(p.name)}</b><span>总额度 ${fmt(p.budget)} · 已分配 ${fmt(p.allocated)}</span><button class="text-button" data-project="${esc(p.id)}">管理 ↗</button></div>`).join('')}</div><p class="muted">调用账号：${state.tasks.map(t=>`${esc(t.student)} / ${esc(t.username)}`).join('，')}</p></div></details>`;
 }
 function openProject(id, selectedStudent = '') {
@@ -78,7 +78,7 @@ function openAssignment(taskId) {
 }
 function renderUsage() {
   const records=state.records.filter(r=>usageFilter==='all'||r.project_id===usageFilter);
-  $('#main').innerHTML=heading('日常的每一次调用，都是信息来源。','自动归集模型输入、输出与 Token 用量，为项目进展提供可追溯的依据。',`<button class="button" id="sample-call" ${state.job.running?'disabled':''}>${icon('pulse')}回放示例调用</button>${runButton()}`,'USAGE & CONVERSATIONS')+
+  $('#main').innerHTML=heading('日常的每一次调用，都是<em>信息来源</em>。','自动归集模型输入、输出与 Token 用量，为项目进展提供可追溯的依据。',`<button class="button" id="sample-call" ${state.job.running?'disabled':''}>${icon('pulse')}回放示例调用</button>${runButton()}`,'USAGE & CONVERSATIONS')+
     `<section class="usage-summary"><div>${icon('pulse')}<span><b>${fmt(state.usage_totals.requests)}</b> 条用量记录</span></div><div>${icon('doc')}<span><b>${fmt(state.usage_totals.with_content)}</b> 条含输入输出正文</span></div><div><i class="dot"></i><span>${modeTag()} · ${state.job.running?'分析中':'新正文自动分析'}</span></div></section><div class="card logs-card"><div class="card-heading"><h2>调用明细</h2><label class="filter-label">项目<select id="usage-filter"><option value="all">全部项目</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${usageFilter===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label></div><div class="log-list">${records.map(r=>`<details class="log-record" data-collapse="log-${esc(r.id)}"><summary><span class="log-person">${esc(r.student)}<small>${esc(projectById(r.project_id)?.name || '历史记录')} · ${esc(r.model)}</small></span><span class="log-amount">${fmt(r.tokens)}<small>Token</small></span><span class="log-status">${r.input_text||r.output_text?'含对话正文':'仅用量'}</span><span class="log-time">${stamp(r.created_at)}</span><span class="fold-arrow">${icon('arrow')}</span></summary><div class="fold-content"><div class="record-meta"><span>来源：${esc(r.source)}</span><span>请求：${esc(r.request_id || r.id)}</span><span>输入 ${r.prompt_tokens===null?'未记录':fmt(r.prompt_tokens)} / 输出 ${r.completion_tokens===null?'未记录':fmt(r.completion_tokens)} Token</span></div>${r.input_text||r.output_text?`<div class="transcript-grid"><section><span class="eyebrow">INPUT / 成员输入</span><pre>${esc(r.input_text || '未记录输入正文')}</pre></section><section><span class="eyebrow">OUTPUT / 模型输出</span><pre>${esc(r.output_text || '未记录输出正文')}</pre></section></div><button class="text-button" data-detail="${esc(r.task_id)}">查看该成员的分析依据 ↗</button>`:'<p class="muted">此记录只包含用量，不包含对话正文，不用于推断研究进展。</p>'}</div></details>`).join('')||'<div class="empty">该项目还没有调用记录。</div>'}</div><div class="card-foot">展示最近 100 条中的匹配记录 · 输入输出默认折叠</div></div><details class="card secondary-details" data-collapse="ingest"><summary>日志接入与导入<span>管理员设置 ${icon('arrow')}</span></summary><div class="fold-content import-grid"><div><h3>由网关自动传入调用记录</h3><p class="muted">向 <code>POST /api/usage/ingest</code> 发送成员的调用日志。系统按 request_id 去重，并从输入输出正文自动提取依据。</p><p class="muted">当前提供接收接口及文件导入，尚未连接真实网关。New API 的用量日志通常不包含正文，需由调用端一并传入 input / output 或 messages / choices。</p><details><summary>查看接入格式</summary><pre class="code-example">${esc(JSON.stringify({namespace:'lab-gateway',records:[{type:2,request_id:'unique-request-id',username:'chenyinuo',model_name:'your-model',prompt_tokens:1200,completion_tokens:800,input:'成员输入原文',output:'模型输出原文'}]},null,2))}</pre></details></div><form id="import-form"><label class="field"><span>平台标识</span><input id="usage-namespace" required maxlength="80" value="new-api-lab"></label><label class="field"><span>JSON 日志文件</span><input id="usage-file" type="file" accept=".json,application/json" required></label><button type="submit" class="button primary" id="import-usage">导入并自动分析</button><p class="muted">最多 1 MB / 1000 条。非消耗日志自动忽略。</p></form></div></details><details class="card secondary-details" data-collapse="events"><summary>分析运行记录<span>最近 ${state.events.length} 条 ${icon('arrow')}</span></summary><div class="fold-content event-list">${state.events.map(e=>`<div><small>${stamp(e.created_at)} · ${esc(e.student || '工作空间')}</small><p>${esc(e.message)}</p></div>`).join('')}</div></details>`;
   $('#usage-filter').addEventListener('change',e=>{usageFilter=e.target.value;renderUsage();});
   $('#import-form').addEventListener('submit',async event=>{
@@ -91,7 +91,7 @@ function renderUsage() {
   });
 }
 function renderReport() {
-  $('#main').innerHTML=heading('让组会，从有价值的讨论开始。','汇总项目额度、成员进展与待协调事项，生成可直接放映的 HTML 简报。',`<button class="button" id="refresh-report">${icon('pulse')}重新生成</button><a class="button primary" href="/api/report/slides?download=1">${icon('upload')}下载 HTML</a>`,'MEETING / PRESENTATION')+`<section class="presentation-card"><div class="presentation-toolbar"><span><i class="dot"></i>组会简报 · HTML 演示文稿</span><a class="text-button" href="/api/report/slides" target="_blank" rel="noopener">新窗口放映 ↗</a></div><iframe id="report-frame" title="组会简报演示文稿" src="/api/report/slides" allow="fullscreen"></iframe></section><p class="presentation-note">点击演示文稿后，使用 ← → 翻页。下载的 HTML 可离线放映，采纳依据可在每页展开查看。</p>`;
+  $('#main').innerHTML=heading('让组会，从<em>有价值的讨论</em>开始。','汇总项目额度、成员进展与待协调事项，生成可直接放映的 HTML 简报。',`<button class="button" id="refresh-report">${icon('pulse')}重新生成</button><a class="button primary" href="/api/report/slides?download=1">${icon('upload')}下载 HTML</a>`,'MEETING / PRESENTATION')+`<section class="presentation-card"><div class="presentation-toolbar"><span><i class="dot"></i>组会简报 · HTML 演示文稿</span><a class="text-button" href="/api/report/slides" target="_blank" rel="noopener">新窗口放映 ↗</a></div><iframe id="report-frame" title="组会简报演示文稿" src="/api/report/slides" allow="fullscreen"></iframe></section><p class="presentation-note">点击演示文稿后，使用 ← → 翻页。下载的 HTML 可离线放映，采纳依据可在每页展开查看。</p>`;
   $('#refresh-report').addEventListener('click',()=>{$('#report-frame').src='/api/report/slides?t='+Date.now();toast('已按当前记录重新生成简报');});
 }
 function openDetail(id) {
@@ -110,6 +110,7 @@ function render(preserve = false) {
   $$('nav a[data-page]').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);a.setAttribute('aria-current',a.dataset.page===page?'page':'false');});
   $('#breadcrumb-page').textContent=labels[page];
   if(!state)return;
+  document.body.dataset.page=page;heroStart();
   ({dashboard:renderDashboard,members:renderMembers,usage:renderUsage,report:renderReport})[page]();
   $$('details[data-collapse]').forEach(d=>{if(openKeys.includes(d.dataset.collapse))d.open=true;});
 }
@@ -138,6 +139,58 @@ document.addEventListener('click',async event=>{
     if(target.hasAttribute('data-run')){target.disabled=true;try{await api('/api/run',{});toast('正在读取记录并更新洞察');await refresh(true);}finally{target.disabled=false;}}
   }catch(e){toast(e.message,true);}
 });
+// Dashboard hero: flowing light ribbons drawn on a canvas outside #main, so 2-second data syncs never reset it.
+// Runs only while the dashboard is visible; draws one still frame when the user prefers reduced motion.
+const heroStart = (() => {
+  const canvas = $('#hero-canvas'), ctx = canvas?.getContext('2d');
+  if (!ctx) return () => {};
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const LINES = 44, NODES = 12, colors = ['#59dbee', '#a78bfa', '#fc73bf'];
+  let w = 0, h = 0, t = 0, last = 0, raf = 0;
+  const resize = () => {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    w = canvas.clientWidth; h = canvas.clientHeight;
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  // u: 0..1 across the ribbon (left → right), k: 0..1 across the bundle of lines.
+  const y = (u, k) => h * .44 + (k - .5) * h * .62 * (.12 + u * .95)
+    + Math.sin(u * 5.4 + t * .55 + k * 2.2) * h * .1 * u
+    + Math.sin(u * 12 - t * .8 + k * 4.6) * h * .022 * u;
+  const draw = () => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'lighter';
+    const x0 = w * .18, span = w - x0 + 20, grad = ctx.createLinearGradient(x0, 0, w, 0);
+    colors.forEach((c, i) => grad.addColorStop(i / 2, c));
+    ctx.strokeStyle = grad; ctx.lineWidth = 1;
+    for (let i = 0; i < LINES; i++) {
+      const k = i / (LINES - 1);
+      ctx.globalAlpha = .06 + .3 * Math.sin(Math.PI * k) ** 2;
+      ctx.beginPath();
+      for (let x = x0; x <= w + 20; x += 9) { const u = (x - x0) / span; x === x0 ? ctx.moveTo(x, y(u, k)) : ctx.lineTo(x, y(u, k)); }
+      ctx.stroke();
+    }
+    for (let j = 0; j < NODES; j++) {
+      const k = (j + .5) / NODES, u = (j * .618 + t * (.025 + (j % 3) * .008)) % 1;
+      const px = x0 + u * span, py = y(u, k), r = 14 + (j % 4) * 4, glow = ctx.createRadialGradient(px, py, 0, px, py, r);
+      glow.addColorStop(0, '#ffffff'); glow.addColorStop(.12, colors[j % 3]); glow.addColorStop(1, 'transparent');
+      ctx.globalAlpha = .35 + .5 * Math.sin(Math.PI * u);
+      ctx.fillStyle = glow; ctx.fillRect(px - r, py - r, r * 2, r * 2);
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  };
+  const frame = now => {
+    raf = 0;
+    if (document.body.dataset.page !== 'dashboard' || document.hidden) return;
+    t += Math.min(50, now - (last || now)) / 1000; last = now;
+    draw();
+    if (!still.matches) raf = requestAnimationFrame(frame);
+  };
+  addEventListener('resize', () => { resize(); if (still.matches) draw(); });
+  document.addEventListener('visibilitychange', () => heroStart());
+  resize();
+  return () => { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } };
+})();
 window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0);});
 $('#today').textContent=new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric'});
 refresh();setInterval(()=>refresh(),2000);
