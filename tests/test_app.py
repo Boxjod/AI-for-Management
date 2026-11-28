@@ -1,0 +1,260 @@
+import copy
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import create_app
+from engine import ModelFailure, assess, call_model, validate_model_output
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'AI4M_ENGINE': 'offline'})
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / 'test.db'
+        self.app = create_app(self.path)
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.idle()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def state(self):
+        return self.client.get('/api/state').get_json()
+
+    def task(self, task_id):
+        return next(t for t in self.state()['tasks'] if t['id'] == task_id)
+
+    def idle(self):
+        deadline = time.monotonic() + 5
+        while self.app.extensions['ai4m']['job']['running'] and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertFalse(self.app.extensions['ai4m']['job']['running'])
+
+    def payload(self):
+        return dict(task_id='t2', title='完整质量验收成果',
+                    content='清洗规则包含去重与缺失值处理，清理了全部样本。质量报告显示通过率99.2%，记录了逐条结果。数据字典和版本号v1.0已归档，可供核查。',
+                    source='测试提交', reported_progress=100, blocker='', request_id='test-request-001')
+
+    def test_seed_has_expected_branches_and_weights(self):
+        tasks = {t['id']: t for t in self.state()['tasks']}
+        self.assertEqual([tasks[k]['assessment']['progress'] for k in sorted(tasks)], [70, 0, 20, 100, 70, 0])
+        self.assertEqual([tasks[k]['assessment']['status'] for k in sorted(tasks)], ['active', 'review', 'blocked', 'complete', 'overdue', 'pending'])
+        self.assertTrue(all(sum(c['weight'] for c in t['criteria']) == 100 for t in tasks.values()))
+
+    def test_submission_closes_gap_and_persists_and_exports(self):
+        response = self.client.post('/api/evidence', json=self.payload())
+        self.assertEqual(response.status_code, 202)
+        self.idle()
+        task = self.task('t2')
+        self.assertEqual(task['assessment']['progress'], 100)
+        self.assertEqual(task['assessment']['status'], 'complete')
+        issues = [i for i in self.state()['issues'] if i['task_id'] == 't2']
+        self.assertTrue(all(i['status'] == 'resolved' for i in issues))
+        result = self.client.get('/api/report').get_json()['markdown']
+        self.assertIn(response.get_json()['evidence_id'], result)
+        restarted = create_app(self.path).test_client().get('/api/state').get_json()
+        self.assertEqual(next(t for t in restarted['tasks'] if t['id'] == 't2')['assessment']['progress'], 100)
+
+    def test_duplicate_is_idempotent_and_request_id_collision_rejected(self):
+        payload = self.payload()
+        self.client.post('/api/evidence', json=payload)
+        self.idle()
+        response = self.client.post('/api/evidence', json=payload)
+        self.assertTrue(response.get_json()['duplicate'])
+        payload['request_id'] = 'a-new-request-id'
+        self.assertTrue(self.client.post('/api/evidence', json=payload).get_json()['duplicate'])
+        self.assertEqual(len(self.task('t2')['evidence']), 2)
+        payload['request_id'] = 'test-request-001'
+        payload['content'] += '发生变化'
+        self.assertEqual(self.client.post('/api/evidence', json=payload).status_code, 400)
+
+    def test_validation_rejects_empty_unknown_and_out_of_range(self):
+        for fields in [{'content': ''}, {'task_id': 'unknown'}, {'reported_progress': 101}, {'reported_progress': True}, {'source': None}]:
+            with self.subTest(fields=fields):
+                response = self.client.post('/api/evidence', json={**self.payload(), **fields})
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.post('/api/run', json={}, headers={'Origin': 'https://other.example'}).status_code, 403)
+
+    def test_token_import_does_not_change_progress_and_deduplicates(self):
+        record = {'username': 'chenyinuo', 'request_id': 'stable-request-01', 'type': 2,
+                  'model_name': 'test-model', 'prompt_tokens': 100000, 'completion_tokens': 200000}
+        payload = {'namespace': 'test-platform', 'records': [record]}
+        self.assertEqual(self.client.post('/api/usage/import', json=payload).get_json()['accepted'], 1)
+        self.assertEqual(self.client.post('/api/usage/import', json=payload).get_json()['duplicates'], 1)
+        task = self.task('t2')
+        self.assertEqual(task['tokens'], 300000)
+        self.assertEqual(task['assessment']['progress'], 0)
+        bad = {**record, 'request_id': 'another', 'username': 'unknown'}
+        before = self.state()['usage']
+        self.assertEqual(self.client.post('/api/usage/import', json={**payload, 'records': [{**record, 'request_id': 'new'}, bad]}).status_code, 400)
+        self.assertEqual(before, self.state()['usage'])
+
+    def test_review_requires_evidence_and_expires_on_new_submission(self):
+        task = self.task('t2')
+        payload = dict(task_id='t2', criterion_id='t2-c1', decision='accept', reason='导师已检查原始材料并确认通过', evidence_id='')
+        self.assertEqual(self.client.post('/api/review', json=payload).status_code, 400)
+        payload['evidence_id'] = task['evidence'][0]['id']
+        self.assertEqual(self.client.post('/api/review', json=payload).status_code, 202)
+        self.idle()
+        self.assertEqual(self.task('t2')['assessment']['progress'], 30)
+        update = self.payload()
+        update['content'] = '重新提交说明：现在仍在整理材料，没有可供验收的实验数据或成果摘录，需要继续补充。'
+        self.client.post('/api/evidence', json=update)
+        self.idle()
+        self.assertEqual(self.task('t2')['assessment']['progress'], 0)
+
+    def test_model_failure_is_visible_and_conservative(self):
+        task = self.task('t4')
+        with patch.dict(os.environ, {'AI4M_ENGINE': 'llm'}), patch('engine.call_model', side_effect=ModelFailure('模型超时')):
+            result = assess(task, task['evidence'])
+        self.assertEqual(result['status'], 'review')
+        self.assertEqual(result['progress'], 0)
+        self.assertEqual(result['fallback'], '模型超时')
+        self.assertIn('model_unavailable', [i['kind'] for i in result['issues']])
+
+    def model_rows(self):
+        task = self.task('t4')
+        evidence = task['evidence'][0]
+        raw = {'criteria': [{'criterion_id': c['id'], 'status': 'pass', 'evidence_id': evidence['id'],
+                              'quote': evidence['content'], 'confidence': .9, 'reason': '符合验收标准'} for c in task['criteria']]}
+        return task, raw
+
+    def test_model_citations_and_low_confidence_are_guarded(self):
+        task, raw = self.model_rows()
+        result = validate_model_output(raw, task, task['evidence'])
+        self.assertTrue(all(c['status'] == 'pass' for c in result))
+        raw['criteria'][0]['quote'] = '这是原始资料中不存在的一段伪造引文'
+        raw['criteria'][1]['confidence'] = .4
+        result = validate_model_output(raw, task, task['evidence'])
+        self.assertEqual([c['status'] for c in result], ['conflict', 'conflict', 'pass'])
+        self.assertIsNone(result[0]['evidence_id'])
+        raw['criteria'].pop()
+        with self.assertRaises(ModelFailure):
+            validate_model_output(raw, task, task['evidence'])
+
+    def test_llm_success_mock_is_labelled_and_weighted(self):
+        task, raw = self.model_rows()
+        with patch.dict(os.environ, {'AI4M_ENGINE': 'llm'}), patch('engine.call_model', return_value=validate_model_output(raw, task, task['evidence'])):
+            result = assess(task, task['evidence'])
+        self.assertEqual(result['engine'], 'llm')
+        self.assertEqual(result['progress'], 100)
+
+    def test_model_http_adapter_sends_evidence_and_parses_structured_output(self):
+        task, raw = self.model_rows()
+        response = io.BytesIO(json.dumps({'choices': [{'message': {'content': json.dumps(raw)}}]}).encode())
+        with patch.dict(os.environ, {'AI4M_BASE_URL': 'https://gateway.example/v1', 'AI4M_API_KEY': 'test-only-key', 'AI4M_MODEL': 'test-model'}):
+            with patch('engine.urllib.request.urlopen', return_value=response) as mock:
+                decisions = call_model(task, task['evidence'])
+                req = mock.call_args.args[0]
+                payload = json.loads(req.data)
+                self.assertEqual(req.full_url, 'https://gateway.example/v1/chat/completions')
+                self.assertEqual(payload['response_format']['type'], 'json_object')
+                sent = json.loads(payload['messages'][1]['content'])
+                self.assertNotIn('tokens', sent['task'])
+                self.assertNotIn('reported_progress', sent['evidence'][0])
+                self.assertEqual(decisions[0]['status'], 'pass')
+
+    def test_model_transport_error_is_sanitized_and_bad_url_is_handled(self):
+        task, _ = self.model_rows()
+        with patch.dict(os.environ, {'AI4M_BASE_URL': 'https://gateway.example/v1', 'AI4M_API_KEY': 'secret-test-key', 'AI4M_MODEL': 'test-model'}):
+            with patch('engine.urllib.request.urlopen', side_effect=TimeoutError('secret-test-key')):
+                with self.assertRaises(ModelFailure) as caught:
+                    call_model(task, task['evidence'])
+                self.assertNotIn('secret-test-key', str(caught.exception))
+        with patch.dict(os.environ, {'AI4M_BASE_URL': 'invalid url', 'AI4M_API_KEY': 'test-key', 'AI4M_MODEL': 'test-model'}):
+            with self.assertRaises(ModelFailure):
+                call_model(task, task['evidence'])
+
+    def test_negation_conflict_cannot_be_counted_as_completion(self):
+        task = self.task('t2')
+        evidence = copy.deepcopy(task['evidence'])
+        evidence[0]['content'] = '去重与缺失值处理尚未完成，质量报告通过率尚未验证。数据字典和版本号没有归档。'
+        result = assess(task, evidence)
+        self.assertEqual(result['progress'], 0)
+        self.assertEqual(result['status'], 'review')
+
+    def test_busy_guard_prevents_mutation_and_reset_requires_confirmation(self):
+        self.app.extensions['ai4m']['job']['running'] = True
+        try:
+            self.assertEqual(self.client.post('/api/evidence', json=self.payload()).status_code, 409)
+            self.assertEqual(self.client.post('/api/run', json={}).status_code, 409)
+        finally:
+            self.app.extensions['ai4m']['job']['running'] = False
+        self.assertEqual(self.client.post('/api/reset', json={}).status_code, 400)
+
+    def test_automatic_conversation_analysis_and_replay(self):
+        payload = json.loads((Path(__file__).resolve().parents[1] / 'static/sample-calls.json').read_text(encoding='utf-8'))
+        response = self.client.post('/api/usage/ingest', json=payload)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.get_json()['extracted'], 2)
+        self.idle()
+        task = self.task('t2')
+        self.assertEqual(task['assessment']['progress'], 100)
+        self.assertIsNone(task['assessment']['reported_progress'])
+        self.assertEqual(task['tokens'], 3500)
+        self.assertTrue(task['evidence'][-1]['source'].startswith('Token 日志自动读取'))
+        self.assertIn(payload['records'][0]['input'], task['evidence'][-1]['content'])
+        self.assertEqual(self.client.post('/api/usage/ingest', json=payload).get_json()['duplicates'], 2)
+        self.assertEqual(len(self.task('t2')['evidence']), 2)
+        payload['records'][0]['output'] += 'changed'
+        self.assertEqual(self.client.post('/api/usage/ingest', json=payload).status_code, 400)
+
+    def test_conversation_batch_rolls_back_and_assistant_claim_is_not_demo_evidence(self):
+        record = dict(type=2, request_id='conversation-001', username='suke', model_name='test',
+                      prompt_tokens=10, completion_tokens=20, messages=[{'role':'user','content':'请给我一些下一步的建议'}],
+                      choices=[{'message':{'content':'评测方案包含异常分支，回归测试通过，演示脚本和答辩材料已完成。'}}])
+        payload = {'namespace':'test','records':[record, {**record, 'request_id':'bad', 'prompt_tokens': True}]}
+        before = self.state()['usage_totals']
+        self.assertEqual(self.client.post('/api/usage/ingest', json=payload).status_code, 400)
+        self.assertEqual(self.state()['usage_totals'], before)
+        self.assertEqual(len(self.task('t6')['evidence']), 0)
+        payload['records'] = [record]
+        self.assertEqual(self.client.post('/api/usage/ingest', json=payload).status_code, 202)
+        self.idle()
+        self.assertEqual(self.task('t6')['assessment']['progress'], 0)
+
+    def test_project_validation_unassignment_persistence_and_historical_accounting(self):
+        project = next(p for p in self.state()['projects'] if p['id']=='p1')
+        invalid = {**project, 'budget':1}
+        self.assertEqual(self.client.post('/api/projects', json=invalid).status_code, 400)
+        project['members'] = [m for m in project['members'] if m['task_id'] != 't2']
+        self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
+        restarted = create_app(self.path).test_client().get('/api/state').get_json()
+        self.assertFalse(any(a['task_id']=='t2' for a in restarted['allocations']))
+        new = dict(name='新研究项目', description='测试', budget=60000, members=[{'task_id':'t2','quota':60000}])
+        result = self.client.post('/api/projects', json=new)
+        self.assertEqual(result.status_code, 200)
+        updated = self.state()
+        self.assertEqual(next(p for p in updated['projects'] if p['id']=='p1')['used'], project['used'])
+        allocation = next(a for a in updated['allocations'] if a['task_id']=='t2')
+        self.assertEqual(allocation['used'], 0)
+        self.assertEqual(self.client.post('/api/projects', json={**new, 'name':'重复分配'}).status_code, 400)
+
+    def test_standalone_html_report_is_escaped_and_has_download_controls(self):
+        from slides import SCRIPT_HASH
+        self.client.post('/api/projects', json=dict(name='<script>alert(1)</script>', description='HTML escaping', budget=10, members=[]))
+        response = self.client.get('/api/report/slides?download=1')
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('attachment', response.headers['Content-Disposition'])
+        self.assertIn('AI4M-meeting.html', response.headers['Content-Disposition'])
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', html)
+        self.assertNotIn('<script>alert(1)</script>', html)
+        self.assertIn('id="next"', html)
+        self.assertIn('requestFullscreen', html)
+        self.assertIn(SCRIPT_HASH, response.headers['Content-Security-Policy'])
+        self.assertIn("frame-ancestors 'self'", response.headers['Content-Security-Policy'])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

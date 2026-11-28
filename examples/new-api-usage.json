@@ -1,0 +1,4 @@
+[
+  {"request_id":"sample-request-lin-001","type":2,"username":"linmu","model_name":"demo-model","prompt_tokens":12000,"completion_tokens":8000},
+  {"request_id":"sample-request-chen-001","type":2,"username":"chenyinuo","model_name":"demo-model","prompt_tokens":24000,"completion_tokens":12000}
+]

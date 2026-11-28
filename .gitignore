@@ -1,0 +1,5 @@
+.env
+.conda/
+data/
+__pycache__/
+test-results/
