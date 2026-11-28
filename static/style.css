@@ -166,7 +166,7 @@ footer{padding:16px 44px 24px;display:flex;justify-content:space-between;gap:16p
 .project-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start}
 .project-card{position:relative;padding:24px 24px 0;transition:border-color .25s,transform .25s,box-shadow .25s}
 .project-card::before{content:'';position:absolute;inset:0 0 auto;height:1px;background:var(--grad);opacity:0;transition:opacity .25s}
-.project-card:hover{border-color:var(--line-strong);transform:translateY(-2px);box-shadow:var(--shadow),0 24px 60px -30px rgba(167,139,250,.45)}
+.project-card:hover{border-color:var(--line-strong);transform:perspective(900px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) translateY(-3px);box-shadow:var(--shadow),0 24px 60px -30px rgba(167,139,250,.45)}
 .project-card:hover::before{opacity:.9}
 .project-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
 .project-symbol{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:rgba(89,219,238,.1);border:1px solid rgba(89,219,238,.22);color:var(--cyan)}
@@ -213,7 +213,7 @@ summary:hover{color:var(--ink)}
 
 /* ---------- Insights ---------- */
 .insights{position:relative;padding:26px 28px 0;margin-top:28px}
-.insights::after{content:'';position:absolute;right:-120px;top:-140px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,rgba(167,139,250,.14),transparent 65%);pointer-events:none}
+.insights::before{content:'';position:absolute;right:-120px;top:-140px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,rgba(167,139,250,.14),transparent 65%);pointer-events:none}
 .insights .section-heading{position:relative;z-index:1;margin-bottom:22px}
 .insights h2{margin-top:12px;font-size:20px}
 .insights .eyebrow{font-size:9px;letter-spacing:1.6px}
@@ -395,6 +395,7 @@ dialog::backdrop{background:rgba(0,0,0,.6);-webkit-backdrop-filter:blur(6px);bac
 /* ---------- Dashboard hero (lives outside #main so data re-renders never touch it) ---------- */
 .shell{position:relative;isolation:isolate}
 .hero-backdrop{position:absolute;left:0;right:0;top:0;height:700px;overflow:hidden;z-index:-1;pointer-events:none;background:#000;opacity:0;transition:opacity .7s ease;-webkit-mask-image:linear-gradient(to bottom,#000 60%,transparent);mask-image:linear-gradient(to bottom,#000 60%,transparent)}
+body[data-page] .hero-backdrop{opacity:.42}
 body[data-page=dashboard] .hero-backdrop{opacity:1}
 .hero-aurora{position:absolute;inset:0}
 .hero-aurora i{position:absolute;border-radius:50%;filter:blur(70px);mix-blend-mode:screen;animation:aurora-drift 28s ease-in-out infinite}
@@ -408,7 +409,8 @@ body[data-page=dashboard] .hero-backdrop{opacity:1}
 .hero-fade{position:absolute;inset:0;background:linear-gradient(90deg,#000 0%,rgba(0,0,0,.82) 24%,rgba(0,0,0,.25) 52%,transparent 70%),radial-gradient(ellipse 60% 40% at 20% 40%,rgba(0,0,0,.6),transparent 70%)}
 body[data-page=dashboard] .topbar{background:rgba(0,0,0,.25);border-bottom-color:rgba(255,255,255,.06)}
 body[data-page=dashboard] .page-heading{min-height:330px;padding-top:24px;margin-bottom:44px}
-body[data-page=dashboard] .page-heading h1{font-size:clamp(42px,4.3vw,64px);font-weight:600;line-height:1.12;letter-spacing:-2px;margin:22px 0 18px;background:linear-gradient(180deg,#fff 45%,rgba(255,255,255,.7));-webkit-background-clip:text;background-clip:text;color:transparent}
+body[data-page=dashboard] .page-heading h1{font-size:clamp(42px,4.3vw,64px);font-weight:600;line-height:1.12;letter-spacing:-2px;margin:22px 0 18px}
+body[data-page=dashboard] .page-heading h1 .line{background:linear-gradient(180deg,#fff 45%,rgba(255,255,255,.7));-webkit-background-clip:text;background-clip:text;color:transparent}
 body[data-page=dashboard] .page-heading h1 em{filter:drop-shadow(0 6px 28px rgba(167,139,250,.45))}
 body[data-page=dashboard] .page-heading p{font-size:16px;line-height:1.75;max-width:520px}
 body[data-page=dashboard] .page-heading .eyebrow{background:rgba(0,0,0,.35);border-color:rgba(255,255,255,.12);color:#d4d4d8}
@@ -419,6 +421,79 @@ body[data-page=dashboard] .overview-strip{background:radial-gradient(520px 220px
 .button.primary::after{content:'';position:absolute;top:0;bottom:0;left:0;width:40%;background:linear-gradient(90deg,transparent,rgba(167,139,250,.35),transparent);transform:translateX(-150%);opacity:0;pointer-events:none}
 .button.primary:hover::after{animation:shimmer 1.1s ease}
 @keyframes shimmer{0%{opacity:0;transform:translateX(-150%)}20%,80%{opacity:1}100%{opacity:0;transform:translateX(300%)}}
+
+/* ---------- Motion ----------
+ * Entry animations are opt-in classes that app.js adds only when the user navigates to a page
+ * (.page-heading.enter, .rv → .rv.in on scroll). Background data re-renders create fresh, static
+ * elements, so the 2-second sync never replays them. `backwards` fill keeps hover transforms working.
+ * Only vertical motion and scale are used so nothing can widen the page.
+ */
+:root{--ease-out:cubic-bezier(.16,1,.3,1)}
+@keyframes rise{from{opacity:0;translate:0 28px}}
+@keyframes blur-in{from{opacity:0;translate:0 .45em;filter:blur(14px)}}
+@keyframes pop{from{opacity:0;scale:.5}70%{scale:1.1}}
+@keyframes media-in{from{opacity:0;transform:perspective(1200px) rotateX(14deg) scale(.95)}}
+@keyframes grow{from{scale:0 1}}
+@keyframes sweep{0%{translate:-120% 0;opacity:0}15%{opacity:1}100%{translate:440% 0;opacity:0}}
+@keyframes beacon{0%{box-shadow:0 0 0 0 rgba(167,139,250,.6)}25%,100%{box-shadow:0 0 0 9px rgba(167,139,250,0)}}
+@keyframes flow-lit{0%,26%,100%{border-color:var(--line);background-color:rgba(255,255,255,.04)}8%{border-color:rgba(167,139,250,.6);background-color:rgba(167,139,250,.13)}}
+@keyframes float{50%{translate:6px -7px}}
+@keyframes dot-ping{0%{box-shadow:0 0 0 0 rgba(74,222,128,.55)}70%,100%{box-shadow:0 0 0 9px rgba(74,222,128,0)}}
+
+/* Page heading, replayed on every navigation. */
+.page-heading h1 .line{display:inline-block}
+.page-heading.enter .eyebrow{animation:rise .6s var(--ease-out) backwards}
+.page-heading.enter .eyebrow::before{animation:pop .6s var(--ease-out) .35s backwards}
+.page-heading.enter h1 .line{animation:blur-in 1.05s var(--ease-out) .08s backwards}
+.page-heading.enter p{animation:rise .8s var(--ease-out) .3s backwards}
+.page-heading.enter .heading-actions>*{animation:rise .7s var(--ease-out) .42s backwards}
+.page-heading.enter .heading-actions>*:nth-child(2){animation-delay:.5s}
+.page-heading.enter .heading-actions>*:nth-child(3){animation-delay:.58s}
+
+/* Scroll reveals: blocks rise in, big panels land in 3D, meters grow, rows cascade. */
+.rv:not(.in){opacity:0}
+.rv.in{animation:rise .9s var(--ease-out) backwards;animation-delay:calc(var(--i,0) * 90ms)}
+.rv.in.media{animation-name:media-in;animation-duration:1.15s;transform-origin:50% 0}
+.rv.in .meter span{animation:grow 1.4s var(--ease-out) backwards;animation-delay:calc(var(--i,0) * 90ms + var(--r,0) * 55ms + .4s);transform-origin:0 50%}
+.rv.in tbody tr,.rv.in .log-record{animation:rise .7s var(--ease-out) backwards;animation-delay:calc(var(--r,0) * 55ms + .25s)}
+.overview-strip::after,.usage-summary::after{content:'';position:absolute;top:0;bottom:0;left:0;width:28%;background:linear-gradient(90deg,transparent,rgba(89,219,238,.12),rgba(252,115,191,.1),transparent);opacity:0;pointer-events:none}
+.usage-summary{position:relative;overflow:hidden}
+.overview-strip.rv.in::after,.usage-summary.rv.in::after{animation:sweep 1.9s ease .45s}
+
+/* The insight pipeline lights up step by step, forever. */
+.insight-flow span{animation:flow-lit 4.8s ease-in-out infinite}
+.insight-flow span::before{animation:beacon 4.8s ease-out infinite}
+.insight-flow span:nth-of-type(2),.insight-flow span:nth-of-type(2)::before{animation-delay:1.2s}
+.insight-flow span:nth-of-type(3),.insight-flow span:nth-of-type(3)::before{animation-delay:2.4s}
+.insight-flow span:nth-of-type(4),.insight-flow span:nth-of-type(4)::before{animation-delay:3.6s}
+
+/* Pointer-tracked spotlight on cards (vars set by app.js). */
+.card:not(details){position:relative}
+.card:not(details)::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(420px circle at var(--mx,50%) var(--my,-50%),rgba(255,255,255,.075),transparent 60%);opacity:0;transition:opacity .35s}
+.card:not(details):hover::after{opacity:1}
+.project-symbol{transition:scale .35s var(--ease-out),rotate .35s var(--ease-out)}
+.project-card:hover .project-symbol{scale:1.1;rotate:-8deg}
+.overview-art>span{animation:float 5s ease-in-out infinite}
+.sync .dot{animation:dot-ping 2.4s ease-out infinite}
+.sync .dot.offline{animation:none}
+
+/* Sliding nav highlight. */
+nav{position:relative}
+.nav-indicator{position:absolute;left:0;right:0;top:0;height:0;border-radius:999px;pointer-events:none;opacity:0;background:linear-gradient(90deg,rgba(89,219,238,.18),rgba(167,139,250,.11) 60%,rgba(252,115,191,.07));box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 6px 24px -10px rgba(89,219,238,.5)}
+.nav-indicator.ready{opacity:1;transition:transform .55s var(--ease-out),height .3s var(--ease-out)}
+nav:has(.nav-indicator.ready) a.active{background:transparent;box-shadow:none}
+nav a{z-index:1}
+
+/* A gradient scan under the top bar on each navigation. */
+.topbar{overflow:hidden}
+.topbar::after{content:'';position:absolute;left:0;bottom:0;width:26%;height:1px;background:var(--grad);opacity:0;pointer-events:none}
+.topbar.scan::after{animation:sweep 1.2s var(--ease-out)}
+
+/* Dialog contents cascade in each time a dialog opens. */
+dialog[open] .detail-head>:not(.close-dialog),dialog[open] #project-content>:not(.close-dialog),dialog[open] .criterion,dialog[open] .allocation-row{animation:rise .55s var(--ease-out) backwards}
+dialog[open] .detail-head>:nth-child(3){animation-delay:.05s}dialog[open] .detail-head>:nth-child(4){animation-delay:.1s}dialog[open] .detail-head>:nth-child(5){animation-delay:.15s}
+dialog[open] .criterion:nth-of-type(1){animation-delay:.18s}dialog[open] .criterion:nth-of-type(2){animation-delay:.24s}dialog[open] .criterion:nth-of-type(3){animation-delay:.3s}dialog[open] .criterion:nth-of-type(n+4){animation-delay:.36s}
+dialog[open] .allocation-row:nth-child(1){animation-delay:.12s}dialog[open] .allocation-row:nth-child(2){animation-delay:.16s}dialog[open] .allocation-row:nth-child(3){animation-delay:.2s}dialog[open] .allocation-row:nth-child(4){animation-delay:.24s}dialog[open] .allocation-row:nth-child(5){animation-delay:.28s}dialog[open] .allocation-row:nth-child(n+6){animation-delay:.32s}
 
 /* ---------- Responsive ---------- */
 @media(min-width:1600px){main{padding-top:52px}.project-card{padding-top:28px}.project-description{margin-bottom:30px}.overview-strip{padding-top:36px;padding-bottom:36px}}

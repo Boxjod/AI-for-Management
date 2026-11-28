@@ -31,7 +31,7 @@ const membersOf = project => project.members.map(m => taskById(m.task_id)).filte
 const acceptedOf = task => (task.assessment?.criteria || []).filter(c => c.status === 'pass');
 const openIssues = () => state.issues.filter(i => i.status === 'open');
 function heading(title, subtitle, actions = '', eyebrow = 'TOKEN WORKSPACE') {
-  return `<div class="page-heading"><div><span class="eyebrow">${eyebrow}</span><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;
+  return `<div class="page-heading"><div><span class="eyebrow">${eyebrow}</span><h1><span class="line">${title}</span></h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;
 }
 function runButton() {
   return `<button class="button" data-run ${state.job.running ? 'disabled' : ''}>${icon('spark')}${state.job.running ? '正在分析…' : '更新洞察'}</button>`;
@@ -102,6 +102,7 @@ function openDetail(id) {
     try{await api('/api/review',{...Object.fromEntries(new FormData(form)),task_id:form.dataset.task,criterion_id:form.dataset.criterion});$('#detail-dialog').close();toast('复核已保存，正在更新分析');await refresh(true);}catch(e){toast(e.message,true);}finally{button.disabled=false;}
   }));
   if(!$('#detail-dialog').open)$('#detail-dialog').showModal();
+  if(motionOK())$$('#detail-dialog .detail-stats strong').forEach(countUp);
 }
 function render(preserve = false) {
   const page=labels[location.hash.slice(1)]?location.hash.slice(1):'dashboard';
@@ -109,11 +110,69 @@ function render(preserve = false) {
   currentPage=page;
   $$('nav a[data-page]').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);a.setAttribute('aria-current',a.dataset.page===page?'page':'false');});
   $('#breadcrumb-page').textContent=labels[page];
+  moveNavIndicator();
   if(!state)return;
+  // Entry animations play only when the user arrives on a page, never on background data re-renders.
+  const entering=page!==enteredPage;enteredPage=page;
   document.body.dataset.page=page;heroStart();
+  revealer?.disconnect();
   ({dashboard:renderDashboard,members:renderMembers,usage:renderUsage,report:renderReport})[page]();
   $$('details[data-collapse]').forEach(d=>{if(openKeys.includes(d.dataset.collapse))d.open=true;});
+  if(entering&&motionOK())animateEntry();
 }
+// ---------- Motion ----------
+const motionOK=()=>!matchMedia('(prefers-reduced-motion: reduce)').matches;
+const COUNTERS='.overview-strip strong, .quota-value, .usage-summary b, .token-cell b, .log-amount';
+let enteredPage='', revealer;
+// Count a number up from zero in place, keeping its suffix ("176.6k", "58,100"), then restore the exact text.
+function countUp(el) {
+  const node=[...el.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());
+  const match=node?.textContent.match(/^(\s*)(\d[\d,]*(?:\.\d+)?)([\s\S]*)$/);
+  if(!match)return;
+  const original=node.textContent, target=parseFloat(match[2].replace(/,/g,'')), places=(match[2].split('.')[1]||'').length;
+  const format=v=>match[2].includes(',')?v.toLocaleString('en-US',{minimumFractionDigits:places,maximumFractionDigits:places}):v.toFixed(places);
+  const start=performance.now(), duration=1200;
+  const tick=now=>{
+    if(!node.isConnected)return;
+    const p=Math.min(1,(now-start)/duration);
+    node.textContent=p<1?match[1]+format(target*(1-Math.pow(1-p,4)))+match[3]:original;
+    if(p<1)requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function animateEntry() {
+  const main=$('#main');
+  $('.page-heading',main)?.classList.add('enter');
+  const topbar=$('.topbar');topbar.classList.remove('scan');void topbar.offsetWidth;topbar.classList.add('scan');
+  $$('.project-card',main).forEach((card,i)=>card.style.setProperty('--i',i));
+  $$('tbody tr, .log-record',main).forEach((row,i)=>row.style.setProperty('--r',Math.min(i,12)));
+  revealer=new IntersectionObserver(entries=>entries.forEach(entry=>{
+    if(!entry.isIntersecting)return;
+    const el=entry.target;revealer.unobserve(el);el.classList.add('in');
+    [el,...$$(COUNTERS,el)].filter(n=>n.matches(COUNTERS)).forEach(countUp);
+  }),{rootMargin:'0px 0px -6% 0px'});
+  const media='.overview-strip, .usage-summary, .presentation-card, .member-card, .logs-card';
+  $$(`${media}, .section-heading, .project-card, .insights, .quiet-note, .secondary-details, .presentation-note`,main).forEach(el=>{
+    el.classList.add('rv');if(el.matches(media))el.classList.add('media');revealer.observe(el);
+  });
+}
+function moveNavIndicator() {
+  const link=$('nav a.active'), bar=$('.nav-indicator');
+  if(!link||!bar)return;
+  bar.style.height=link.offsetHeight+'px';bar.style.transform=`translateY(${link.offsetTop}px)`;
+  if(!bar.classList.contains('ready'))requestAnimationFrame(()=>bar.classList.add('ready'));
+}
+addEventListener('resize',moveNavIndicator);
+// Spotlight follows the pointer on every card; project cards also tilt slightly.
+document.addEventListener('pointermove',event=>{
+  const card=event.target.closest?.('.card');if(!card)return;
+  const r=card.getBoundingClientRect(), x=event.clientX-r.left, y=event.clientY-r.top;
+  card.style.setProperty('--mx',x+'px');card.style.setProperty('--my',y+'px');
+  if(card.classList.contains('project-card')&&motionOK()){
+    card.style.setProperty('--rx',((y/r.height-.5)*-4).toFixed(2)+'deg');
+    card.style.setProperty('--ry',((x/r.width-.5)*5).toFixed(2)+'deg');
+  }
+},{passive:true});
 async function refresh(force = false) {
   if(polling)return;polling=true;
   try {
@@ -140,7 +199,8 @@ document.addEventListener('click',async event=>{
   }catch(e){toast(e.message,true);}
 });
 // Dashboard hero: flowing light ribbons drawn on a canvas outside #main, so 2-second data syncs never reset it.
-// Runs only while the dashboard is visible; draws one still frame when the user prefers reduced motion.
+// Full strength on the dashboard and dimmed by CSS elsewhere; pauses while the tab is hidden and
+// draws one still frame when the user prefers reduced motion.
 const heroStart = (() => {
   const canvas = $('#hero-canvas'), ctx = canvas?.getContext('2d');
   if (!ctx) return () => {};
@@ -181,7 +241,7 @@ const heroStart = (() => {
   };
   const frame = now => {
     raf = 0;
-    if (document.body.dataset.page !== 'dashboard' || document.hidden) return;
+    if (!document.body.dataset.page || document.hidden) return;
     t += Math.min(50, now - (last || now)) / 1000; last = now;
     draw();
     if (!still.matches) raf = requestAnimationFrame(frame);
