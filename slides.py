@@ -30,7 +30,9 @@ def render_slides(data, created, engine):
         for t in members:
             a = t['assessment'] or {'progress': 0, 'criteria': [], 'issues': [], 'engine': 'offline'}
             accepted = [c for c in a['criteria'] if c['status'] == 'pass']
-            blocks.append(f'<article><div class="person">{e(t["student"])} <span>{e(t["role"])}</span></div><h2>{e(t["title"])}</h2><p class="number">{a["progress"]}% <small>依据覆盖率</small></p><p>{" · ".join(e(c["title"]) for c in accepted) or "等待可采纳的信息"}</p><p class="note">本次结果：{"大模型" if a["engine"] == "llm" else "离线规则"}</p><details><summary>展开采纳依据 · {len(accepted)} 项</summary>' + ''.join(f'<blockquote>{e(c["quote"])}<small>引用 {e(c["evidence_id"])} · {e(c["reason"])}</small></blockquote>' for c in accepted) + '</details></article>')
+            result_label = '本次建议生成失败。' if t.get('assessment_error') else '已保存的核验结果。'
+            assessed_at = f' · {e(t["assessed_at"])}' if t.get('assessed_at') else ''
+            blocks.append(f'<article><div class="person">{e(t["student"])} <span>{e(t["role"])}</span></div><h2>{e(t["title"])}</h2><p class="number">{a["progress"]}% <small>确认进度</small></p><p>{" · ".join(e(c["title"]) for c in accepted) or "等待核验"}</p><p class="note">{result_label}{assessed_at}</p><details><summary>展开核验依据 · {len(accepted)} 项</summary>' + ''.join(f'<blockquote>{e(c["quote"])}<small>材料 {e(c["evidence_id"])} · 原始记录 {e(c["record_ref"])} · {e(c["reason"])}</small></blockquote>' for c in accepted) + '</details></article>')
         # Keep each slide readable even when a project has many members.
         for start in range(0, max(1, len(blocks)), 2):
             page('PROJECT / ' + p['name'], p['name'] + (' · 续' if start else ''), '<div class="project-grid">' + ''.join(blocks[start:start+2]) + ('<p>尚未分配学生。</p>' if not blocks else '') + '</div>')
@@ -40,7 +42,7 @@ def render_slides(data, created, engine):
             f'<article><span>{i+start+1:02}</span><div><h2>{e(t["student"])} · {e(issue["title"])}</h2><p>{e(issue["action"])}</p></div></article>'
             for i, (t, issue) in enumerate(issues[start:start+4])) + ('<p>当前没有待协调事项。</p>' if not issues else '') + '</div>')
     page('SOURCE / TRACEABILITY', '信息来自日常使用，依据始终可追溯。',
-         f'<div class="stats"><div><strong>{data["usage_totals"]["requests"]}</strong><span>已记录用量条目</span></div><div><strong>{data["usage_totals"]["with_content"]}</strong><span>含输入输出正文</span></div></div><p class="lead">调用记录 → 自动分析 → 采纳依据 → 项目简报</p><p>只有 Token 计数的记录用于统计资源；含输入输出正文的记录才会触发内容分析。模型建议不代表实验已经执行。</p><p class="note">{e(mode)}。采纳数指验收项中有原文支持的条目数，引用可定位不代表已独立复现实验。本简报为生成时的快照；额度为管理账本，尚未强制限制上游调用。</p>')
+         f'<div class="stats"><div><strong>{data["usage_totals"]["requests"]}</strong><span>已记录用量条目</span></div><div><strong>{data["usage_totals"]["with_content"]}</strong><span>含输入输出正文</span></div></div><p class="lead">材料录入 → 评审建议 → 核对原始记录 → 项目简报</p><p>确认进度按已核验验收项的权重计算。展开验收项可查看对应的材料和核对依据。</p><p class="note">{e(mode)}。简报保存生成时的状态。项目额度用于本地账本。</p>')
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI4M · 组会简报</title><style>' + STYLE + '</style></head><body><main>' + ''.join(pages) + '</main><nav aria-label="演示控制"><span class="hint">← → 翻页</span><button id="prev" aria-label="上一页">←</button><span id="counter" aria-live="polite"></span><button id="next" aria-label="下一页">→</button><button id="full">全屏放映</button></nav><div class="bar" id="bar"></div><script>' + SCRIPT + '</script></body></html>'
 
 

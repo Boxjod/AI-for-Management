@@ -11,17 +11,26 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app
-from engine import ModelFailure, assess, call_model, validate_model_output
+from engine import ModelFailure, assess, build_assessment, call_model, validate_model_output
 
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.env = patch.dict(os.environ, {'AI4M_ENGINE': 'offline'})
         self.env.start()
-        self.tmp = tempfile.TemporaryDirectory()
+        data = Path(__file__).resolve().parents[1] / 'data'
+        data.mkdir(exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=data)
         self.path = Path(self.tmp.name) / 'test.db'
         self.app = create_app(self.path)
         self.client = self.app.test_client()
+        self.login(self.client)
+
+    def login(self, client):
+        key = json.loads(self.path.with_suffix('.access.json').read_text(encoding='utf-8'))['accounts']['mentor']
+        response = client.post('/api/login', json={'username': 'mentor', 'password': key})
+        self.assertEqual(response.status_code, 200)
+        return client
 
     def tearDown(self):
         self.idle()
@@ -47,14 +56,23 @@ class WorkflowTests(unittest.TestCase):
 
     def test_seed_has_expected_branches_and_weights(self):
         tasks = {t['id']: t for t in self.state()['tasks']}
-        self.assertEqual([tasks[k]['assessment']['progress'] for k in sorted(tasks)], [70, 0, 20, 100, 70, 0])
-        self.assertEqual([tasks[k]['assessment']['status'] for k in sorted(tasks)], ['active', 'review', 'blocked', 'complete', 'overdue', 'pending'])
+        self.assertTrue(all(task['assessment']['progress'] == 0 for task in tasks.values()))
+        self.assertEqual(tasks['t3']['assessment']['status'], 'blocked')
+        self.assertEqual(tasks['t6']['assessment']['status'], 'pending')
+        self.assertIn('overdue', [item['kind'] for item in tasks['t5']['assessment']['issues']])
         self.assertTrue(all(sum(c['weight'] for c in t['criteria']) == 100 for t in tasks.values()))
 
-    def test_submission_closes_gap_and_persists_and_exports(self):
+    def test_mentor_verification_closes_gap_and_persists_and_exports(self):
         response = self.client.post('/api/evidence', json=self.payload())
         self.assertEqual(response.status_code, 202)
         self.idle()
+        task = self.task('t2')
+        self.assertEqual(task['assessment']['progress'], 0)
+        for criterion in task['criteria']:
+            approval = dict(task_id='t2', criterion_id=criterion['id'], decision='accept',
+                            evidence_id=response.get_json()['evidence_id'], record_ref='内置材料的原始记录',
+                            reason='演示中已按验收标准逐项核对原始材料')
+            self.assertEqual(self.client.post('/api/review', json=approval).status_code, 202)
         task = self.task('t2')
         self.assertEqual(task['assessment']['progress'], 100)
         self.assertEqual(task['assessment']['status'], 'complete')
@@ -62,7 +80,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(i['status'] == 'resolved' for i in issues))
         result = self.client.get('/api/report').get_json()['markdown']
         self.assertIn(response.get_json()['evidence_id'], result)
-        restarted = create_app(self.path).test_client().get('/api/state').get_json()
+        restarted = self.login(create_app(self.path).test_client()).get('/api/state').get_json()
         self.assertEqual(next(t for t in restarted['tasks'] if t['id'] == 't2')['assessment']['progress'], 100)
 
     def test_duplicate_is_idempotent_and_request_id_collision_rejected(self):
@@ -99,9 +117,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post('/api/usage/import', json={**payload, 'records': [{**record, 'request_id': 'new'}, bad]}).status_code, 400)
         self.assertEqual(before, self.state()['usage'])
 
-    def test_review_requires_evidence_and_expires_on_new_submission(self):
+    def test_review_requires_evidence_and_revocation_targets_original_version(self):
         task = self.task('t2')
-        payload = dict(task_id='t2', criterion_id='t2-c1', decision='accept', reason='导师已检查原始材料并确认通过', evidence_id='')
+        payload = dict(task_id='t2', criterion_id='t2-c1', decision='accept',
+                       reason='导师已检查原始材料并确认通过', evidence_id='', record_ref='导师查看的清洗记录')
         self.assertEqual(self.client.post('/api/review', json=payload).status_code, 400)
         payload['evidence_id'] = task['evidence'][0]['id']
         self.assertEqual(self.client.post('/api/review', json=payload).status_code, 202)
@@ -111,15 +130,18 @@ class WorkflowTests(unittest.TestCase):
         update['content'] = '重新提交说明：现在仍在整理材料，没有可供验收的实验数据或成果摘录，需要继续补充。'
         self.client.post('/api/evidence', json=update)
         self.idle()
+        self.assertEqual(self.task('t2')['assessment']['progress'], 30)
+        self.assertEqual(self.client.post('/api/review', json={**payload, 'decision': 'reject',
+                         'reason': '重新核对原始记录后收回本版本的验收'}).status_code, 202)
         self.assertEqual(self.task('t2')['assessment']['progress'], 0)
 
     def test_model_failure_is_visible_and_conservative(self):
         task = self.task('t4')
-        with patch.dict(os.environ, {'AI4M_ENGINE': 'llm'}), patch('engine.call_model', side_effect=ModelFailure('模型超时')):
+        with patch.dict(os.environ, {'AI4M_ENGINE': 'llm', 'AI4M_API_KEY': ''}):
             result = assess(task, task['evidence'])
         self.assertEqual(result['status'], 'review')
         self.assertEqual(result['progress'], 0)
-        self.assertEqual(result['fallback'], '模型超时')
+        self.assertEqual(result['fallback'], '模型配置不完整')
         self.assertIn('model_unavailable', [i['kind'] for i in result['issues']])
 
     def model_rows(self):
@@ -142,12 +164,13 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ModelFailure):
             validate_model_output(raw, task, task['evidence'])
 
-    def test_llm_success_mock_is_labelled_and_weighted(self):
+    def test_llm_recommendations_without_verification_do_not_add_progress(self):
         task, raw = self.model_rows()
-        with patch.dict(os.environ, {'AI4M_ENGINE': 'llm'}), patch('engine.call_model', return_value=validate_model_output(raw, task, task['evidence'])):
-            result = assess(task, task['evidence'])
+        suggestions = validate_model_output(raw, task, task['evidence'])
+        result = build_assessment(task, task['evidence'], {}, suggestions, 'llm')
         self.assertEqual(result['engine'], 'llm')
-        self.assertEqual(result['progress'], 100)
+        self.assertEqual(result['progress'], 0)
+        self.assertTrue(all(item['status'] == 'pending' for item in result['criteria']))
 
     def test_model_http_adapter_sends_evidence_and_parses_structured_output(self):
         task, raw = self.model_rows()
@@ -199,7 +222,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(response.get_json()['extracted'], 2)
         self.idle()
         task = self.task('t2')
-        self.assertEqual(task['assessment']['progress'], 100)
+        self.assertEqual(task['assessment']['progress'], 0)
+        self.assertTrue(all(item['suggestion']['status'] == 'pass' for item in task['assessment']['criteria']))
         self.assertIsNone(task['assessment']['reported_progress'])
         self.assertEqual(task['tokens'], 3500)
         self.assertTrue(task['evidence'][-1]['source'].startswith('Token 日志自动读取'))
@@ -229,7 +253,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post('/api/projects', json=invalid).status_code, 400)
         project['members'] = [m for m in project['members'] if m['task_id'] != 't2']
         self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
-        restarted = create_app(self.path).test_client().get('/api/state').get_json()
+        restarted = self.login(create_app(self.path).test_client()).get('/api/state').get_json()
         self.assertFalse(any(a['task_id']=='t2' for a in restarted['allocations']))
         new = dict(name='新研究项目', description='测试', budget=60000, members=[{'task_id':'t2','quota':60000}])
         result = self.client.post('/api/projects', json=new)

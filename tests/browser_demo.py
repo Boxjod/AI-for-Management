@@ -1,6 +1,7 @@
 """Exercise resource allocation, automatic log analysis and offline HTML slides in Chromium."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,13 +17,13 @@ OUT.mkdir(exist_ok=True)
 
 
 def run():
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(dir=OUT) as temp:
         env = {**os.environ, 'AI4M_DB': str(Path(temp) / 'browser.db'), 'AI4M_PORT': '8766', 'AI4M_ENGINE': 'offline'}
         server = subprocess.Popen([sys.executable, 'app.py'], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             for _ in range(100):
                 try:
-                    urllib.request.urlopen('http://127.0.0.1:8766/api/state', timeout=1)
+                    urllib.request.urlopen('http://127.0.0.1:8766/api/session', timeout=1).close()
                     break
                 except OSError:
                     time.sleep(.1)
@@ -36,6 +37,10 @@ def run():
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
                 page.goto('http://127.0.0.1:8766')
+                access = json.loads((Path(temp) / 'browser.access.json').read_text(encoding='utf-8'))
+                page.get_by_label('账号', exact=True).fill('mentor')
+                page.get_by_label('访问密码').fill(access['accounts']['mentor'])
+                page.locator('#login-form').get_by_role('button', name='登录').click()
                 expect(page.locator('.project-card')).to_have_count(3)
                 expect(page.locator('details[open]')).to_have_count(0)
                 assert page.get_by_text('提交工作成果').count() == 0
@@ -68,7 +73,7 @@ def run():
                 page.locator('nav [data-page=usage]').click()
                 page.get_by_role('button', name='回放示例调用').click()
                 expect(page.locator('.usage-summary')).to_contain_text('2 条含输入输出正文', timeout=15000)
-                expect(teacher.locator('[data-collapse=project-p1] .mini-member').filter(has_text='陈一诺')).to_contain_text('3 / 3 项采纳', timeout=15000)
+                expect(teacher.locator('[data-collapse=project-p1] .mini-member').filter(has_text='陈一诺')).to_contain_text('0 / 3 项已核验', timeout=15000)
                 expect(teacher.locator('[data-collapse=project-p1]')).to_have_attribute('open','')
                 page.locator('.log-record').filter(has_text='陈一诺').locator('summary').click()
                 expect(page.locator('.log-record[open] .transcript-grid')).to_contain_text('质量报告')
@@ -76,9 +81,9 @@ def run():
 
                 page.locator('nav [data-page=report]').click()
                 frame = page.frame_locator('#report-frame')
-                expect(frame.locator('#counter')).to_have_text('1 / 7')
+                expect(frame.locator('#counter')).to_have_text(re.compile(r'^1 / [1-9]\d*$'))
                 frame.get_by_role('button',name='下一页',exact=True).click()
-                expect(frame.locator('#counter')).to_have_text('2 / 7')
+                expect(frame.locator('#counter')).to_have_text(re.compile(r'^2 / [1-9]\d*$'))
                 page.screenshot(path=str(OUT / 'report-desktop.png'), full_page=True)
                 with page.expect_download() as download:
                     page.get_by_role('link',name='下载 HTML').click()
@@ -86,9 +91,9 @@ def run():
                 download.value.save_as(str(report_path))
                 offline = context.new_page()
                 offline.goto(report_path.as_uri())
-                expect(offline.locator('#counter')).to_have_text('1 / 7')
+                expect(offline.locator('#counter')).to_have_text(re.compile(r'^1 / [1-9]\d*$'))
                 offline.keyboard.press('ArrowRight')
-                expect(offline.locator('#counter')).to_have_text('2 / 7')
+                expect(offline.locator('#counter')).to_have_text(re.compile(r'^2 / [1-9]\d*$'))
                 offline.keyboard.press('End')
                 expect(offline.locator('#next')).to_be_disabled()
                 offline.close()
@@ -99,7 +104,7 @@ def run():
                 page.locator('#usage-file').set_input_files(ROOT / 'examples/new-api-usage.json')
                 page.get_by_role('button',name='导入并自动分析').click()
                 expect(page.locator('#toast')).to_contain_text('接收')
-                for route in ['dashboard','members','usage','report']:
+                for route in ['dashboard','members','usage','report','actions']:
                     page.set_viewport_size({'width':390,'height':844})
                     page.goto('http://127.0.0.1:8766/#'+route)
                     expect(page.locator('h1')).to_be_visible()

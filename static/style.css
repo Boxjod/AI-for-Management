@@ -519,3 +519,43 @@ dialog[open] .allocation-row:nth-child(1){animation-delay:.12s}dialog[open] .all
   body[data-page=dashboard] .page-heading{min-height:0;padding-top:8px;margin-bottom:28px}body[data-page=dashboard] .page-heading h1{font-size:34px;letter-spacing:-1px}body[data-page=dashboard] .page-heading p{font-size:14px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+[hidden] { display: none !important; }
+.operation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 20px; }
+.operation-card { min-width: 0; padding: 22px; overflow-wrap: anywhere; }
+.operation-card h2 { margin: 0 0 14px; font-size: 18px; }
+.operation-card p, .operation-card li { color: var(--text); line-height: 1.6; }
+.operation-form { display: grid; justify-items: start; gap: 10px; }
+.operation-form .field { margin: 0; width: 100%; color: var(--muted); font-size: 12px; }
+.operation-form .field input, .operation-form .field select, .operation-form textarea { display: block; margin-top: 5px; }
+.operation-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 82px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--paper-strong);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.operation-form textarea:focus-visible { outline: 2px solid var(--cyan); }
+.operation-form [type=submit] { max-width: 100%; justify-self: end; }
+.form-feedback { margin: 0; color: var(--rose) !important; }
+.form-feedback:empty { display: none; }
+.operation-list, .preview-list { display: grid; gap: 10px; margin-top: 16px; }
+.operation-item, .preview-list form { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+.operation-item summary { cursor: pointer; padding: 6px 0; }
+.operation-item summary .status { margin-left: 4px; }
+.operation-item ul { padding-left: 16px; }
+.operation-item blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--violet); }
+.login-card { max-width: 440px; margin: 48px auto; }
+.login-card h1 { font-size: 28px; margin: 0 0 18px; }
+@media (max-width: 1000px) {
+  .operation-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .operation-card { padding: 15px; }
+}
