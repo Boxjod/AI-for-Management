@@ -1,6 +1,7 @@
 import hashlib
 import json
-from datetime import datetime
+import random
+from datetime import datetime, timedelta, timezone
 
 from flask import abort, jsonify, request, make_response
 
@@ -11,6 +12,51 @@ from web_input import integer
 from seed import PROJECTS, LEGACY_PROJECT_NAMES, LEGACY_TASK_TITLES, demo_tasks
 from pipeline import metadata, attribute
 
+# Student activity heatmap window (26 weeks, GitHub-style).
+ACTIVITY_DAYS = 182
+# Fictional demo history per task: (chance of an active weekday, busiest-day size, trend toward today).
+# Seeded like the rest of the demo data; it never touches token usage or assessment results.
+DEMO_ACTIVITY = {'t1': (.72, 4, .2), 't2': (.55, 3, .6), 't3': (.62, 5, 0), 't4': (.45, 2, .8), 't5': (.68, 3, -.3), 't6': (.35, 2, .4)}
+
+
+def utc_today():
+    return datetime.now(timezone.utc).date()
+
+
+def seed_activity_history(conn):
+    conn.execute('DELETE FROM activity_history')
+    today, rows = utc_today(), []
+    for row in conn.execute('SELECT id FROM tasks ORDER BY id').fetchall():
+        task_id = row[0]
+        rate, busy, trend = DEMO_ACTIVITY.get(task_id, (.5, 3, 0))
+        rng = random.Random('ai4m-activity-' + task_id)  # deterministic per task
+        for offset in range(ACTIVITY_DAYS - 1, 0, -1):  # history ends yesterday; today comes from real records
+            day = today - timedelta(days=offset)
+            chance = rate * (1 + trend * (.5 - offset / ACTIVITY_DAYS)) * (.3 if day.weekday() >= 5 else 1)
+            if rng.random() < chance:
+                rows.append((task_id, day.isoformat(), 1 + int(rng.random() ** 2 * busy * 2)))
+    conn.executemany('INSERT INTO activity_history VALUES (?,?,?)', rows)
+
+
+def activity_snapshot(conn, own_task=None, role='mentor'):
+    """Daily activity per task: demo history plus real usage records, evidence and mentor reviews."""
+    today = utc_today()
+    start = (today - timedelta(days=ACTIVITY_DAYS - 1)).isoformat()
+    by_task = {}
+    queries = [
+        'SELECT task_id, day, count FROM activity_history WHERE day >= ?',
+        'SELECT task_id, substr(created_at,1,10) AS day, COUNT(*) FROM usage WHERE task_id IS NOT NULL AND substr(created_at,1,10) >= ? GROUP BY task_id, day',
+        'SELECT task_id, substr(created_at,1,10) AS day, COUNT(*) FROM evidence WHERE substr(created_at,1,10) >= ? GROUP BY task_id, day',
+        'SELECT task_id, substr(created_at,1,10) AS day, COUNT(*) FROM reviews WHERE substr(created_at,1,10) >= ? GROUP BY task_id, day',
+    ]
+    for sql in queries:
+        for task_id, day, count in conn.execute(sql, (start,)).fetchall():
+            if role == 'admin' or (role == 'student' and task_id != own_task):
+                continue
+            days = by_task.setdefault(task_id, {})
+            days[day] = days.get(day, 0) + count
+    return dict(start=start, end=today.isoformat(), days=ACTIVITY_DAYS, by_task=by_task, includes_demo_history=True)
+
 
 def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
     model_usage_state = install_model_usage(app, db, lock, log, now, uid)
@@ -19,7 +65,10 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
         migrated = []
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS workspace_meta (key TEXT PRIMARY KEY, value TEXT)')
+            conn.execute('CREATE TABLE IF NOT EXISTS activity_history (task_id TEXT, day TEXT, count INTEGER, PRIMARY KEY (task_id, day))')
             initialized = conn.execute('SELECT 1 FROM workspace_meta WHERE key="initialized"').fetchone()
+            if not initialized or reset or not conn.execute('SELECT 1 FROM activity_history LIMIT 1').fetchone():
+                seed_activity_history(conn)
             if reset:
                 conn.execute('DELETE FROM allocations')
                 conn.execute('DELETE FROM projects')
@@ -97,6 +146,7 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
             a['assessed_at'] = assessed['created_at'] if assessed else None
         extra = app.extensions['pipeline_snapshot'](conn, own_task, role) if 'pipeline_snapshot' in app.extensions else {}
         return dict(projects=projects, allocations=allocations, records=records, usage_totals=totals,
+                    activity=activity_snapshot(conn, own_task, role),
                     **extra, **model_usage_state(conn, own_task, role))
     app.extensions['workspace_state'] = snapshot
 
@@ -345,7 +395,9 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
                 t['assessment_error'] = error['message'] if error else None
                 tasks.append(t)
             data['tasks'] = tasks
-        html = render_slides(data, now(), os_engine())
+        lang = request.args.get('lang') if request.args.get('lang') in ('zh', 'en') else 'zh'
+        theme = request.args.get('theme') if request.args.get('theme') in ('dark', 'light') else 'dark'
+        html = render_slides(data, now(), os_engine(), lang=lang, theme=theme)
         response = make_response(html)
         response.headers['Content-Type'] = 'text/html; charset=utf-8'
         if request.args.get('download') == '1':

@@ -3,48 +3,99 @@ import base64
 import hashlib
 from html import escape
 
-SCRIPT = """const slides=[...document.querySelectorAll('.slide')];let index=0;
+SCRIPT = """const slides=[...document.querySelectorAll('.slide')];let index=0;const full=document.querySelector('#full');
 function show(n){index=Math.max(0,Math.min(slides.length-1,n));slides.forEach((s,i)=>{s.hidden=i!==index;s.setAttribute('aria-hidden',i!==index)});document.querySelector('#counter').textContent=(index+1)+' / '+slides.length;document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===slides.length-1;document.querySelector('#bar').style.width=((index+1)/slides.length*100)+'%';}
 document.querySelector('#prev').onclick=()=>show(index-1);document.querySelector('#next').onclick=()=>show(index+1);
-document.querySelector('#full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch(e){document.querySelector('#full').textContent='请在新窗口放映';}};
+full.onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch(e){full.textContent=full.dataset.fallback;}};
 document.addEventListener('keydown',e=>{if(['ArrowRight','PageDown',' '].includes(e.key)){e.preventDefault();show(index+1)}if(['ArrowLeft','PageUp'].includes(e.key)){e.preventDefault();show(index-1)}if(e.key==='Home')show(0);if(e.key==='End')show(slides.length-1)});show(0);"""
 SCRIPT_HASH = base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode()
 
+# Slide copy. Every key must exist in both languages; business data (names, quotes) is never translated.
+TEXT = {
+    'zh': {
+        'html_lang': 'zh-CN', 'title': 'AI4PM · 组会简报', 'foot': '本地工作空间',
+        'mode_llm': '大模型分析已启用', 'mode_offline': '离线规则演示 · 非大模型分析',
+        'cover_kicker': 'RESEARCH GROUP / WEEKLY BRIEF', 'cover_title': '让每一次探索，沉淀为进展。',
+        'cover_lead': '科研组会简报 · 基于项目额度、成员调用记录与已保存的分析结果',
+        'projects': '研究项目', 'students': '已分配学生', 'used_of': '已用 Token / {budget} 总额度',
+        'cover_note': '包含标明来源的虚构演示 / 历史记录',
+        'overview_kicker': '01 / RESOURCE OVERVIEW', 'overview_title': '把资源，分配给正在发生的研究。',
+        'used_line': '已用 / {budget} Token', 'project_line': '{count} 位学生 · 已分配 {allocated}',
+        'coverage': '确认进度', 'waiting': '等待核验', 'result': '本次结果：{engine}',
+        'engine_llm': '大模型', 'engine_offline': '离线规则', 'expand': '展开核验依据 · {count} 项',
+        'citation': '材料 {id} · 原始记录 {record_ref} · {reason}', 'continued': ' · 续', 'no_students': '尚未分配学生。',
+        'discussion_kicker': 'DISCUSSION / NEXT STEPS', 'discussion_title': '本次组会，需要讨论什么？',
+        'no_issues': '当前没有待协调事项。',
+        'source_kicker': 'SOURCE / TRACEABILITY', 'source_title': '信息来自日常使用，依据始终可追溯。',
+        'requests': '已记录用量条目', 'with_content': '含输入输出正文', 'pipeline': '材料录入 → 评审建议 → 核对原始记录 → 项目简报',
+        'source_body': '确认进度按已核验验收项的权重计算。展开验收项可查看对应的材料和核对依据。',
+        'source_note': '简报保存生成时的核验状态。项目额度用于管理账本。',
+        'nav': '演示控制', 'hint': '← → 翻页', 'prev': '上一页', 'next': '下一页', 'full': '全屏放映', 'full_fallback': '请在新窗口放映',
+        'result_failed': '本次建议生成失败。',
+        'result_saved': '已保存的核验结果。',
+    },
+    'en': {
+        'html_lang': 'en', 'title': 'AI4PM · Meeting Brief', 'foot': 'Local workspace',
+        'mode_llm': 'LLM analysis enabled', 'mode_offline': 'Offline rules demo · not LLM analysis',
+        'cover_kicker': 'RESEARCH GROUP / WEEKLY BRIEF', 'cover_title': 'Turn every exploration into progress.',
+        'cover_lead': 'Research meeting brief · built from project budgets, member call records and saved analysis',
+        'projects': 'Projects', 'students': 'Students assigned', 'used_of': 'Tokens used / {budget} budget',
+        'cover_note': 'Includes clearly labelled fictional demo / historical records',
+        'overview_kicker': '01 / RESOURCE OVERVIEW', 'overview_title': 'Resources for the research happening now.',
+        'used_line': 'used / {budget} tokens', 'project_line': '{count} students · {allocated} allocated',
+        'coverage': 'Confirmed progress', 'waiting': 'Awaiting verification', 'result': 'This run: {engine}',
+        'engine_llm': 'LLM', 'engine_offline': 'offline rules', 'expand': 'Show verified evidence · {count}',
+        'citation': 'Material {id} · Original record {record_ref} · {reason}', 'continued': ' · cont.', 'no_students': 'No students assigned yet.',
+        'discussion_kicker': 'DISCUSSION / NEXT STEPS', 'discussion_title': 'What should we discuss today?',
+        'no_issues': 'Nothing needs coordination right now.',
+        'source_kicker': 'SOURCE / TRACEABILITY', 'source_title': 'Everyday use is the source — and every claim is traceable.',
+        'requests': 'Usage records', 'with_content': 'With input / output content', 'pipeline': 'Material submission → review suggestions → original-record verification → project brief',
+        'source_body': 'Confirmed progress uses the weights of verified criteria. Expand a criterion to inspect its materials and verification records.',
+        'source_note': 'This brief preserves verification results at generation time. Project quotas are management budgets.',
+        'nav': 'Presentation controls', 'hint': '← → to navigate', 'prev': 'Previous slide', 'next': 'Next slide', 'full': 'Fullscreen', 'full_fallback': 'Open in a new window to present',
+        'result_failed': 'Suggestion generation failed this run.',
+        'result_saved': 'Saved verification results.',
+    },
+}
 
-def render_slides(data, created, engine):
+
+def render_slides(data, created, engine, lang='zh', theme='dark'):
+    T = TEXT[lang if lang in TEXT else 'zh']
+    theme = theme if theme in ('dark', 'light') else 'dark'
     e = lambda value: escape(str(value or ''), quote=True)
     projects, tasks = data['projects'], data['tasks']
     budget = sum(p['budget'] for p in projects)
     total = data['usage_totals']['tokens']
-    mode = '大模型分析已启用' if engine == 'llm' else '离线规则演示 · 非大模型分析'
+    mode = T['mode_llm'] if engine == 'llm' else T['mode_offline']
     pages = []
     def page(kicker, title, body, cover=False):
-        pages.append(f'<section class="slide {"cover" if cover else ""}" hidden><div class="kicker">{e(kicker)}</div><h1>{e(title)}</h1>{body}<div class="slide-foot">AI4M / TOKEN WORKSPACE<span>{e(created[:10])} · 本地工作空间</span></div></section>')
-    page('RESEARCH GROUP / WEEKLY BRIEF', '让每一次探索，沉淀为进展。',
-         f'<p class="lead">科研组会简报 · 基于项目额度、成员调用记录与已保存的分析结果</p><div class="stats"><div><strong>{len(projects)}</strong><span>研究项目</span></div><div><strong>{len(data["allocations"])}</strong><span>已分配学生</span></div><div><strong>{total:,}</strong><span>已用 Token / {budget:,} 总额度</span></div></div><p class="note">{e(mode)} · 包含标明来源的虚构演示 / 历史记录</p>', True)
-    page('01 / RESOURCE OVERVIEW', '把资源，分配给正在发生的研究。', '<div class="project-grid">' + ''.join(
-        f'<article><h2>{e(p["name"])}</h2><p>{e(p["description"])}</p><strong class="number">{p["used"]:,}</strong><p>已用 / {p["budget"]:,} Token</p><div class="meter"><i style="width:{min(100, p["used"] / max(p["budget"], 1) * 100)}%"></i></div><p>{len(p["members"])} 位学生 · 已分配 {p["allocated"]:,}</p></article>' for p in projects) + '</div>')
+        pages.append(f'<section class="slide {"cover" if cover else ""}" hidden><div class="kicker">{e(kicker)}</div><h1>{e(title)}</h1>{body}<div class="slide-foot">AI4PM / TOKEN WORKSPACE<span>{e(created[:10])} · {e(T["foot"])}</span></div></section>')
+    page(T['cover_kicker'], T['cover_title'],
+         f'<p class="lead">{e(T["cover_lead"])}</p><div class="stats"><div><strong>{len(projects)}</strong><span>{e(T["projects"])}</span></div><div><strong>{len({a["task_id"] for a in data["allocations"]})}</strong><span>{e(T["students"])}</span></div><div><strong>{total:,}</strong><span>{e(T["used_of"].format(budget=format(budget, ",")))}</span></div></div><p class="note">{e(mode)} · {e(T["cover_note"])}</p>', True)
+    page(T['overview_kicker'], T['overview_title'], '<div class="project-grid">' + ''.join(
+        f'<article><h2>{e(p["name"])}</h2><p>{e(p["description"])}</p><strong class="number">{p["used"]:,}</strong><p>{e(T["used_line"].format(budget=format(p["budget"], ",")))}</p><div class="meter"><i style="width:{min(100, p["used"] / max(p["budget"], 1) * 100)}%"></i></div><p>{e(T["project_line"].format(count=len(p["members"]), allocated=format(p["allocated"], ",")))}</p></article>' for p in projects) + '</div>')
     for p in projects:
         members = [{**t,**m,'id':t['id']} for m in p['members'] for t in tasks if t['id']==m['task_id']]
         blocks = []
         for t in members:
             a = t['assessment'] or {'progress': 0, 'criteria': [], 'issues': [], 'engine': 'offline'}
             accepted = [c for c in a['criteria'] if c['status'] == 'pass']
-            result_label = '本次建议生成失败。' if t.get('assessment_error') else '已保存的核验结果。'
+            result_label = T['result_failed'] if t.get('assessment_error') else T['result_saved']
             assessed_at = f' · {e(t["assessed_at"])}' if t.get('assessed_at') else ''
-            blocks.append(f'<article><div class="person">{e(t["student"])} <span>{e(t["role"])}</span></div><h2>{e(t["title"])}</h2><p class="number">{a["progress"]}% <small>确认进度</small></p><p>{" · ".join(e(c["title"]) for c in accepted) or "等待核验"}</p><p class="note">{result_label}{assessed_at}</p><details><summary>展开核验依据 · {len(accepted)} 项</summary>' + ''.join(f'<blockquote>{e(c["quote"])}<small>材料 {e(c["evidence_id"])} · 原始记录 {e(c["record_ref"])} · {e(c["reason"])}</small></blockquote>' for c in accepted) + '</details></article>')
+            blocks.append(f'<article><div class="person">{e(t["student"])} <span>{e(t["role"])}</span></div><h2>{e(t["title"])}</h2><p class="number">{a["progress"]}% <small>{e(T["coverage"])}</small></p><p>{" · ".join(e(c["title"]) for c in accepted) or e(T["waiting"])}</p><p class="note">{result_label}{assessed_at}</p><details><summary>{e(T["expand"].format(count=len(accepted)))}</summary>' + ''.join(f'<blockquote>{e(c["quote"])}<small>{e(T["citation"].format(id=c["evidence_id"], record_ref=c["record_ref"], reason=c["reason"]))}</small></blockquote>' for c in accepted) + '</details></article>')
         # Keep each slide readable even when a project has many members.
         for start in range(0, max(1, len(blocks)), 2):
-            page('PROJECT / ' + p['name'], p['name'] + (' · 续' if start else ''), '<div class="project-grid">' + ''.join(blocks[start:start+2]) + ('<p>尚未分配学生。</p>' if not blocks else '') + '</div>')
+            page('PROJECT / ' + p['name'], p['name'] + (T['continued'] if start else ''), '<div class="project-grid">' + ''.join(blocks[start:start+2]) + (f'<p>{e(T["no_students"])}</p>' if not blocks else '') + '</div>')
     issues = [({**t,**m}, issue) for p in projects for m in p['members'] for t in tasks
               if t['id']==m['task_id'] and m.get('assessment') for issue in m['assessment']['issues']]
     for start in range(0, max(1, len(issues)), 4):
-        page('DISCUSSION / NEXT STEPS', '本次组会，需要讨论什么？', '<div class="discussion">' + ''.join(
+        page(T['discussion_kicker'], T['discussion_title'], '<div class="discussion">' + ''.join(
             f'<article><span>{i+start+1:02}</span><div><h2>{e(t["student"])} · {e(issue["title"])}</h2><p>{e(issue["action"])}</p></div></article>'
-            for i, (t, issue) in enumerate(issues[start:start+4])) + ('<p>当前没有待协调事项。</p>' if not issues else '') + '</div>')
-    page('SOURCE / TRACEABILITY', '信息来自日常使用，依据始终可追溯。',
-         f'<div class="stats"><div><strong>{data["usage_totals"]["requests"]}</strong><span>已记录用量条目</span></div><div><strong>{data["usage_totals"]["with_content"]}</strong><span>含输入输出正文</span></div></div><p class="lead">材料录入 → 评审建议 → 核对原始记录 → 项目简报</p><p>确认进度按已核验验收项的权重计算。展开验收项可查看对应的材料和核对依据。</p><p class="note">{e(mode)}。简报保存生成时的状态。项目额度用于本地账本。</p>')
-    return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI4M · 组会简报</title><style>' + STYLE + '</style></head><body><main>' + ''.join(pages) + '</main><nav aria-label="演示控制"><span class="hint">← → 翻页</span><button id="prev" aria-label="上一页">←</button><span id="counter" aria-live="polite"></span><button id="next" aria-label="下一页">→</button><button id="full">全屏放映</button></nav><div class="bar" id="bar"></div><script>' + SCRIPT + '</script></body></html>'
+            for i, (t, issue) in enumerate(issues[start:start+4])) + (f'<p>{e(T["no_issues"])}</p>' if not issues else '') + '</div>')
+    page(T['source_kicker'], T['source_title'],
+         f'<div class="stats"><div><strong>{data["usage_totals"]["requests"]}</strong><span>{e(T["requests"])}</span></div><div><strong>{data["usage_totals"]["with_content"]}</strong><span>{e(T["with_content"])}</span></div></div><p class="lead">{e(T["pipeline"])}</p><p>{e(T["source_body"])}</p><p class="note">{e(mode)} · {e(T["source_note"])}</p>')
+    return (f'<!doctype html><html lang="{T["html_lang"]}" data-theme="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(T["title"])}</title><style>' + STYLE + '</style></head><body><main>' + ''.join(pages)
+            + f'</main><nav aria-label="{e(T["nav"])}"><span class="hint">{e(T["hint"])}</span><button id="prev" aria-label="{e(T["prev"])}">←</button><span id="counter" aria-live="polite"></span><button id="next" aria-label="{e(T["next"])}">→</button><button id="full" data-fallback="{e(T["full_fallback"])}">{e(T["full"])}</button></nav><div class="bar" id="bar"></div><script>' + SCRIPT + '</script></body></html>')
 
 
 STYLE = """
@@ -82,5 +133,24 @@ button{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.15);b
 .slide:not([hidden]) .meter i{animation:grow 1.3s cubic-bezier(.16,1,.3,1) .6s backwards;transform-origin:0 50%}
 @media(prefers-reduced-motion:reduce){.slide *{animation:none!important}}
 @media(max-width:600px){.slide{padding:35px 22px 90px}.stats{gap:25px 0;margin:28px 0}.stats>div{padding:0 18px}.project-grid{grid-template-columns:1fr}.slide-foot{left:22px;right:22px;font-size:9px}.hint{display:none}nav{gap:12px;padding:10px 20px;justify-content:center}}
+[data-theme=light]{color-scheme:light;--line:rgba(24,24,27,.1)}
+[data-theme=light] body{color:#3f3f46;background:#f7f7f9}
+[data-theme=light] .slide{background:radial-gradient(640px 380px at 8% -10%,rgba(8,145,178,.1),transparent 70%),radial-gradient(700px 420px at 100% 0%,rgba(219,39,119,.08),transparent 70%),#f7f7f9}
+[data-theme=light] .cover{background:radial-gradient(800px 520px at 100% 0%,rgba(219,39,119,.12),transparent 65%),radial-gradient(700px 480px at 0% 100%,rgba(8,145,178,.12),transparent 65%),#f7f7f9}
+[data-theme=light] .slide:before{background-image:linear-gradient(rgba(24,24,27,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(24,24,27,.05) 1px,transparent 1px)}
+[data-theme=light] .cover:after{opacity:.22}
+[data-theme=light] .cover h1{background-image:linear-gradient(180deg,#18181b 40%,#52525b)}
+[data-theme=light] h1,[data-theme=light] .stats strong,[data-theme=light] .number{color:#18181b}[data-theme=light] h2{color:#27272a}
+[data-theme=light] .lead,[data-theme=light] p,[data-theme=light] .stats span,[data-theme=light] summary,[data-theme=light] #counter,[data-theme=light] .kicker{color:#52525b}[data-theme=light] summary:hover{color:#18181b}
+[data-theme=light] .note,[data-theme=light] .number small,[data-theme=light] .person span,[data-theme=light] blockquote small,[data-theme=light] .hint,[data-theme=light] .slide-foot{color:#71717a}
+[data-theme=light] .kicker{background:rgba(255,255,255,.7)}
+[data-theme=light] .project-grid article{background:#fff;box-shadow:0 1px 2px rgba(24,24,27,.04),0 12px 32px -18px rgba(24,24,27,.18)}
+[data-theme=light] .meter{background:rgba(24,24,27,.07)}[data-theme=light] .meter i{box-shadow:none}
+[data-theme=light] .person{color:#0e7490}
+[data-theme=light] blockquote{color:#27272a;background:rgba(24,24,27,.035)}
+[data-theme=light] nav{background:rgba(255,255,255,.92)}
+[data-theme=light] button{background:#fff;border-color:rgba(24,24,27,.15);color:#18181b}[data-theme=light] button:hover{background:#f4f4f5}
+[data-theme=light] #full{background:#18181b;color:#fff;border-color:#18181b}
+[data-theme=light] button:focus-visible,[data-theme=light] summary:focus-visible{outline-color:#0891b2}
 @media print{*{animation:none!important}body,.slide,.cover{background:#fff!important;color:#18181b}.slide:before,.cover:after{display:none}h1,.cover h1,h2,.stats strong,.number{color:#18181b!important;-webkit-text-fill-color:#18181b}p,.lead,.stats span,summary{color:#52525b}.discussion article>span{background:none;color:#71717a!important;-webkit-text-fill-color:#71717a}.project-grid article{background:#fff;border-color:#e4e4e7}blockquote{background:#f4f4f5;color:#27272a}.slide[hidden]{display:block}.slide{break-after:page;min-height:100vh}nav,.bar{display:none}details{display:block}}
 """

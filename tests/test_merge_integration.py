@@ -21,6 +21,9 @@ class MergeIntegrationTests(unittest.TestCase):
         student = authenticated_client(self.app, 'linmu')
         state = student.get('/api/state').json
         self.assertEqual([t['id'] for t in state['tasks']], ['t1'])
+        self.assertEqual(set(state['activity']['by_task']), {'t1'})
+        admin_state = authenticated_client(self.app, 'admin').get('/api/state').json
+        self.assertFalse(admin_state.get('activity', {}).get('by_task'))
         self.assertEqual([s['id'] for s in state['students']], ['t1'])
         self.assertTrue(all(s['task_id'] == 't1' for s in state['sessions']))
         self.assertTrue(all(r['task_id'] == 't1' for r in state['directory_rules']))

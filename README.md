@@ -1,4 +1,6 @@
-﻿# AI4M · Token 项目管理平台
+# AI4PM · 科研小组进度督导智能体
+
+界面已整合 AI4PM 新版登录页、项目进度看板、趋势图、活跃度热图、中英文切换和深浅主题。登录使用服务端账号与角色权限；浏览器本地存储只保存语言和主题。既有扩展业务页面保留完整功能，部分说明仍为中文。
 
 主要使用流程：**老师创建项目与预算 → 添加学生 → 分配多个项目与任务 → 发放学生 Key、绑定工作目录 → 按会话统计项目 / 开发探索用量 → 项目问答与组会简报**。
 
@@ -231,14 +233,26 @@ node --check static/app.js
 node --check static/upstream.js
 node --check static/project-chat.js
 node --check static/student-admin.js
-# 浏览器验证需另装 Playwright 及 Chromium：
+node tests/check_i18n.js
+```
+
+浏览器端验证为可选开发依赖，不影响应用运行：
+
+```powershell
+python -m pip install playwright
+python -m playwright install chromium
 python tests/browser_demo.py
 python tests/browser_upstream.py
 python tests/browser_project_chat.py
 python tests/browser_pipeline.py
+python tests/browser_portal.py
+python tests/browser_operations.py
+python tests/browser_simulation.py
+python tests/browser_verification.py
+python tests/browser_ui_merge.py
 ```
 
-浏览器检查用独立临时数据库，覆盖额度保存、自动分析、多标签同步、折叠展开、HTML 下载离线翻页、四个手机页面。截图与简报样例位于 `test-results/`。
+浏览器检查用独立临时数据库，覆盖额度保存、自动分析、多标签同步、折叠展开、HTML 下载离线翻页、中英文与深浅主题、九个页面的桌面和手机布局、服务端登录与角色隔离。截图与简报样例位于 `test-results/`。
 
 `workspace.py` 管理项目和调用接收，`engine.py` 分析及验证引用，`slides.py` 生成独立 HTML PPT，`app.py` 提供数据库及服务入口，`static/` 为页面与示例调用。
 

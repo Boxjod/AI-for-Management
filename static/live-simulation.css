@@ -8,7 +8,7 @@ body[data-simulation=true][data-page=dashboard] .page-heading{min-height:0;paddi
 .live-development{padding:24px;margin:28px 0}
 .live-development .section-heading h2{font-size:20px;margin-top:10px}
 .live-student-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.live-student{padding:18px;background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:14px;min-width:0}
+.live-student{padding:18px;background:rgb(var(--tint) / .02);border:1px solid var(--line);border-radius:14px;min-width:0}
 .live-student.busy{border-color:rgba(89,219,238,.28);background:rgba(89,219,238,.025)}
 .live-student-head{display:flex;align-items:center;gap:10px}
 .live-student-head>div{min-width:0;flex:1}
@@ -19,7 +19,7 @@ body[data-simulation=true][data-page=dashboard] .page-heading{min-height:0;paddi
 .live-tools{display:flex;justify-content:space-between;gap:12px;font-size:10px;color:var(--muted);line-height:1.8;flex-wrap:wrap}
 .live-tools b{font-weight:500;color:var(--violet)}
 .live-flow{display:flex;gap:6px;margin-top:14px}
-.live-flow>span{position:relative;flex:1;text-align:center;font-size:10px;padding:7px 3px;border-radius:6px;background:rgba(255,255,255,.035);color:var(--faint)}
+.live-flow>span{position:relative;flex:1;text-align:center;font-size:10px;padding:7px 3px;border-radius:6px;background:rgb(var(--tint) / .035);color:var(--faint)}
 .live-flow .done{color:var(--cyan)}
 .live-flow .current{color:var(--cyan);background:rgba(89,219,238,.14);box-shadow:inset 0 0 0 1px rgba(89,219,238,.3)}
 .live-flow .current:after{content:'';position:absolute;bottom:0;left:10%;width:20%;height:2px;background:var(--cyan);animation:live-flow 1.5s ease-in-out infinite}

@@ -11,6 +11,6 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 }
 if (-not $env:AI4M_SIMULATION) { $env:AI4M_SIMULATION = '1' }
-Write-Host 'AI4M: http://127.0.0.1:8765 (default port)'
+Write-Host 'AI4PM: http://127.0.0.1:8765 (default port)'
 if ($env:AI4M_SIMULATION -eq '1') { Write-Host 'Automatic 30-minute classroom simulation. Each launch creates a fresh demo workspace.' }
 & $projectPython app.py

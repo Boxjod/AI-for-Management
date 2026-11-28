@@ -42,6 +42,7 @@ def run():
                 page.get_by_label('访问密码').fill(access['accounts']['mentor'])
                 page.locator('#login-form').get_by_role('button', name='登录').click()
                 expect(page.locator('.project-card')).to_have_count(3)
+                expect(page.locator('.kpi')).to_have_count(4)
                 expect(page.locator('details[open]')).to_have_count(0)
                 assert page.get_by_text('提交工作成果').count() == 0
                 page.screenshot(path=str(OUT / 'dashboard-desktop.png'), full_page=True)
