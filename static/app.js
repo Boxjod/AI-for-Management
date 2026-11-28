@@ -237,7 +237,8 @@ function renderDashboard() {
   const budget = state.projects.reduce((s,p) => s+p.budget,0), used = state.attribution_totals?.project||0;
   const allocated = state.projects.reduce((s,p) => s+p.allocated,0);
   chartData.clear();
-  $('#main').innerHTML = heading(t('board.title'), t('board.subtitle', {name: esc(currentUser()?.name || '')}), `<a class="button" href="#report">${icon('doc')}${t('common.brief')}</a><button class="button primary" data-project="new">${t('common.newProject')}</button>`, t('board.eyebrow')) +
+  const name = state.tasks.find(task => task.username === actor.username)?.student || actor.username;
+  $('#main').innerHTML = heading(t('board.title'), t('board.subtitle', {name: esc(name)}), `<a class="button" href="#report">${icon('doc')}${t('common.brief')}</a><button class="button primary" data-project="new">${t('common.newProject')}</button>`, t('board.eyebrow')) +
     kpiRow() +
     `<div class="section-heading" id="projects"><h2>${t('dash.projects')} <span>${state.projects.length.toString().padStart(2,'0')}</span></h2><span class="muted">${t('dash.projectsNote')}</span></div><section class="project-grid" aria-label="${esc(t('dash.projectList'))}">${state.projects.map(projectCard).join('')}</section>
     ${simulationDashboard()}${boardChart()}
@@ -275,36 +276,45 @@ function creditsMarquee() {
 document.addEventListener('error', event => {
   if (event.target.matches?.('.credit-avatar img')) event.target.parentElement.classList.add('no-img');
 }, true);
-let landingBuilt = false;
-function landingStats() {
-  if (!state) return [['—', t('hero.avgProgress')], ['—', t('hero.accepted')], ['—', t('hero.followUps')], ['—', t('hero.activeWeek')]].map(([v, l]) => `<div><strong>${v}</strong><span>${l}</span></div>`).join('');
-  const accepted = state.tasks.reduce((s,task) => s + acceptedOf(task).length, 0), criteria = state.tasks.reduce((s,task) => s + task.criteria.length, 0);
-  return [
-    [`${average(state.tasks.map(task => task.assessment?.progress || 0))}<small>%</small>`, t('hero.avgProgress')],
-    [`${accepted}<small> / ${criteria}</small>`, t('hero.accepted')],
-    [`${openIssues().length}`, t('hero.followUps')],
-    [`${state.tasks.filter(task => activityOf(task).week > 0).length}<small> / ${state.tasks.length}</small>`, t('hero.activeWeek')],
-  ].map(([value, label]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join('');
-}
-function renderLanding() {
+function renderLanding(errorMessage = '') {
   const landing = $('#landing');
-  // Built once per visit (and on language change) so 2-second syncs never reset what is typed in the form.
-  if (landingBuilt) { $('.hero-stats', landing).innerHTML = landingStats(); return; }
-  landingBuilt = true;
+  const oldForm = $('#login-form', landing);
+  const values = oldForm && new FormData(oldForm);
   landing.innerHTML = `<header class="landing-top"><span class="landing-logo" aria-label="AI4PM"><svg class="brand-mark" aria-hidden="true"><use href="#logo-mark"/></svg><svg class="landing-word" aria-hidden="true"><use href="#logo-word"/></svg></span><span class="prefs"><button class="pref-button" data-pref="lang" type="button"></button><button class="pref-button icon" data-pref="theme" type="button"></button></span></header>
-    <section class="page-heading hero-heading landing-hero"><span class="eyebrow">${t('dash.eyebrow')}</span><h1><span class="line">${t('dash.title')}</span></h1><p>${t('dash.subtitle')}</p>
-      <form class="login-card" id="login-form" autocomplete="on"><div class="login-head"><b>${t('login.title')}</b><span>${t('login.hint')}</span></div><div class="login-fields"><label class="field"><span>${t('login.account')}</span><input name="username" autocomplete="username" required maxlength="80"></label><label class="field"><span>${t('login.password')}</span><input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><button class="button primary" type="submit">${t('login.submit')}${icon('arrow')}</button></div></form>
-      <div class="hero-stats">${landingStats()}</div></section>
-    ${creditsMarquee()}`;
-  $('#login-form').addEventListener('submit', async event => {
-    event.preventDefault(); const form = event.currentTarget, button = $('button[type=submit]', form);
+    <section class="page-heading hero-heading landing-hero">
+      <h1><span class="line">${t('login.title')}</span></h1>
+      <form class="login-card" id="login-form" autocomplete="on">
+        <div class="login-fields">
+          <label class="field"><span>${t('login.account')}</span><input name="username" autocomplete="username" maxlength="80" required></label>
+          <label class="field"><span>${t('login.password')}</span><input name="password" type="password" autocomplete="current-password" maxlength="80" required></label>
+          <button class="button primary" type="submit">${t('login.submit')}${icon('arrow')}</button>
+        </div>
+        <p class="form-feedback" role="alert"></p>
+      </form>
+    </section>`;
+  const form = $('#login-form', landing);
+  if (values) {
+    form.elements.username.value = values.get('username') || '';
+    form.elements.password.value = values.get('password') || '';
+  }
+  const feedback = $('.form-feedback', form);
+  feedback.textContent = errorMessage;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = $('button', form);
     button.disabled = true;
-    try { const result = await api('/api/login', Object.fromEntries(new FormData(form))); await activateSession(result.actor); }
-    catch (error) { let notice = $('.form-error', form); if (!notice) { notice = document.createElement('p'); notice.className = 'form-error notice'; notice.setAttribute('role', 'alert'); form.append(notice); } notice.textContent = error.message; }
-    finally { button.disabled = false; }
+    feedback.textContent = '';
+    try {
+      const result = await api('/api/login', Object.fromEntries(new FormData(form)));
+      await activateSession(result.actor);
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
   });
   applyShell();
-  if (motionOK()) { const hero = $('.landing-hero', landing); hero.classList.add('enter'); $$('.hero-stats strong', hero).forEach(countUp); }
+  if (motionOK()) $('.landing-hero', landing).classList.add('enter');
 }
 
 function openAssignment(taskId) {
@@ -318,7 +328,7 @@ function syncImportExperiments() {
   const key = JSON.stringify(plans);
   if (key === select.dataset.plans) return;
   const selected = select.value;
-  select.replaceChildren(new Option('按原日志导入', ''), ...plans.map(([id, title]) => new Option(title, id)));
+  select.replaceChildren(new Option(t('usage.keepOriginal'), ''), ...plans.map(([id, title]) => new Option(title, id)));
   if (plans.some(([id]) => id === selected)) select.value = selected;
   select.dataset.plans = key;
 }
@@ -332,7 +342,7 @@ function renderUsage() {
     if (record.called_at !== null && log) $('.log-time', log).textContent = stamp(new Date(record.called_at * 1000).toISOString());
     if (record.experiment_id && log) {
       const tag = document.createElement('span');
-      tag.textContent = '实验 ' + (state.experiments.find(plan => plan.id === record.experiment_id)?.title || record.experiment_id);
+      tag.textContent = t('usage.experimentLabel', {name: state.experiments.find(plan => plan.id === record.experiment_id)?.title || record.experiment_id});
       $('.record-meta', log).append(tag);
     }
   }
@@ -343,7 +353,7 @@ function renderUsage() {
   }
   const experimentField = document.createElement('label');
   experimentField.className = 'field';
-  experimentField.innerHTML = '关联实验<select id="import-experiment"></select>';
+  experimentField.innerHTML = `${t('usage.experiment')}<select id="import-experiment"></select>`;
   $('#import-usage').before(experimentField);
   syncImportExperiments();
   $('#import-form').addEventListener('submit',async event=>{
@@ -353,18 +363,18 @@ function renderUsage() {
       if (file.size > 1024 * 1024) throw new Error(tr('usage.fileTooLarge'));
       const value = JSON.parse(await file.text());
       let entries = Array.isArray(value) ? value : value?.records || value?.data?.items;
-      if (!Array.isArray(entries)) throw new Error('日志文件中找不到记录列表');
+      if (!Array.isArray(entries)) throw new Error(tr('usage.noRecordList'));
       const plan = state.experiments.find(item => item.id === $('#import-experiment')?.value);
       if (plan) {
         const username = taskById(plan.task_id)?.username;
         if (!entries.some(record => record?.type === 2 && record.username === username)) {
-          throw new Error('文件中没有该实验成员的调用记录');
+          throw new Error(t('usage.noExperimentRecords'));
         }
         entries = entries.map(record => record?.type === 2 && record.username === username && !record.experiment_id
           ? {...record, experiment_id: plan.id} : record);
       }
       const result = await api('/api/usage/import', {namespace:$('#usage-namespace').value,records:entries});
-      toast(`接收 ${result.accepted} 条，过滤重复 ${result.duplicates} 条，${result.extracted} 条材料进入评审`);
+      toast(t('usage.imported', {accepted: result.accepted, duplicates: result.duplicates, extracted: result.extracted}));
       await refresh(true);
     } catch (error) {
       toast(error.message, true);
@@ -385,45 +395,45 @@ function renderReport() {
   $('#refresh-report').addEventListener('click',()=>{$('#report-frame').src=slidesUrl('&t='+Date.now());toast(t('report.regenerated'));});
 }
 function renderCriterion(task, criterion) {
-  const states = {pass:['complete','已核验'], pending:['review','待核验'], missing:['pending','待补交'], conflict:['review','需补证']};
-  const [style, label] = states[criterion.status];
+  const styles = {pass:'complete', pending:'review', missing:'pending', conflict:'review'};
+  const style = styles[criterion.status], label = t('detail.' + criterion.status);
   const suggestion = criterion.suggestion;
   const preferred = criterion.pending_evidence_id || criterion.evidence_id || suggestion?.evidence_id;
   const sourceOptions = task.evidence.filter(item => item.eligible && (!item.criterion_id || item.criterion_id === criterion.id))
     .map(item => `<option value="${esc(item.id)}" ${item.id === preferred ? 'selected' : ''}>${esc(item.title)} · ${esc(item.id)}</option>`).join('');
-  const reviewer = criterion.reviewer === 'quality_verifier' ? '独立验收程序' : criterion.reviewer === 'simulation' ? '模拟验收' : criterion.reviewer;
+  const reviewer = criterion.reviewer === 'quality_verifier' ? tr('detail.verifier') : criterion.reviewer === 'simulation' ? '模拟验收' : criterion.reviewer;
   const review = actor.role === 'mentor' ? `<details class="review-details" data-detail-fold="review-${esc(criterion.id)}"><summary>${tr('detail.mentorReview')}</summary>
     ${operationForm('/api/review', tr('detail.saveReview'),
       `<input type="hidden" name="task_id" value="${esc(task.id)}"><input type="hidden" name="criterion_id" value="${esc(criterion.id)}">${task.project_id?`<input type="hidden" name="project_id" value="${esc(task.project_id)}">`:""}
-      <label class="field">${tr('detail.decision')}<select name="decision"><option value="accept">确认通过</option><option value="reject">退回材料</option></select></label>
-      <label class="field">材料<select name="evidence_id" required><option value="">请选择材料</option>${sourceOptions}</select></label>` +
-      field('核对的原始记录（通过时必填）', 'record_ref', 'maxlength="240" placeholder="例如实验平台运行编号或报告原件位置"') +
+      <label class="field">${tr('detail.decision')}<select name="decision"><option value="accept">${tr('detail.accept')}</option><option value="reject">${tr('detail.reject')}</option></select></label>
+      <label class="field">${tr('detail.evidence')}<select name="evidence_id" required><option value="">${tr('detail.chooseEvidence')}</option>${sourceOptions}</select></label>` +
+      field(tr('detail.recordRef'), 'record_ref', 'maxlength="240" placeholder="例如实验平台运行编号或报告原件位置"') +
       field(tr('detail.reason'), 'reason', 'required minlength="8" maxlength="500"'))}</details>` : '';
-  return `<details class="criterion" data-detail-fold="${esc(criterion.id)}"><summary><span>${esc(criterion.title)}<small>权重 ${criterion.weight}%</small></span>
+  return `<details class="criterion" data-detail-fold="${esc(criterion.id)}"><summary><span>${esc(criterion.title)}<small>${tr('detail.weight', {weight: criterion.weight})}</small></span>
     <span class="status ${style}">${label}</span></summary>
     <div class="fold-content"><p>${esc(criterion.reason)}</p>
-    ${reviewer ? `<p>核验人 ${esc(reviewer)}${criterion.record_ref ? ` · 原始记录 ${esc(criterion.record_ref)}` : ''}</p>` : ''}
+    ${reviewer ? `<p>${t('detail.checkedBy', {name: esc(reviewer)})}${criterion.record_ref ? ` · ${t('detail.originalRecord', {record: esc(criterion.record_ref)})}` : ''}</p>` : ''}
     ${criterion.quote ? `<blockquote>${esc(criterion.quote)}</blockquote>
-    <button type="button" class="text-button" data-source="${esc(criterion.evidence_id)}">查看引用原文</button>` : ''}
-    ${criterion.pending_evidence_id ? `<p><button type="button" class="text-button" data-source="${esc(criterion.pending_evidence_id)}">查看待核验材料</button></p>` : ''}
-    ${suggestion ? `<details class="review-details" data-detail-fold="suggestion-${esc(criterion.id)}"><summary>查看评审建议</summary>
+    <button type="button" class="text-button" data-source="${esc(criterion.evidence_id)}">${t('detail.viewSource')}</button>` : ''}
+    ${criterion.pending_evidence_id ? `<p><button type="button" class="text-button" data-source="${esc(criterion.pending_evidence_id)}">${t('detail.pendingMaterial')}</button></p>` : ''}
+    ${suggestion ? `<details class="review-details" data-detail-fold="suggestion-${esc(criterion.id)}"><summary>${t('detail.suggestion')}</summary>
       <p>${esc(suggestion.reason)}</p>${suggestion.quote ? `<blockquote>${esc(suggestion.quote)}</blockquote>` : ''}</details>` : ''}
     ${review}</div></details>`;
 }
 
 function renderMaterial(task, item) {
-  const sources = {student:'组员提交', mentor:'导师提交', call:tr('nav.usage'), sample:'演示材料'};
+  const sources = {student:tr('detail.originStudent'), mentor:tr('detail.originMentor'), call:tr('nav.usage'), sample:tr('detail.originSample')};
   const reviews = item.reviews || [];
   return `<details class="evidence-card" data-detail-fold="${esc(item.id)}" id="source-${esc(item.id)}">
     <summary>${esc(item.title)}</summary><div class="fold-content">
-    <p class="citation">${sources[item.origin] || '历史材料'} · ${esc(item.source)} · ${esc(item.id)}${item.eligible ? '' : ' · 仅供参考'}</p>
-    ${item.quality_rate != null ? `<p>填报的实测通过率 ${esc(item.quality_rate)}%</p>` : ''}
+    <p class="citation">${sources[item.origin] || t('detail.originHistory')} · ${esc(item.source)} · ${esc(item.id)}${item.eligible ? '' : ' · ' + t('detail.referenceOnly')}</p>
+    ${item.quality_rate != null ? `<p>${t('detail.rate', {rate: esc(item.quality_rate)})}</p>` : ''}
     <pre>${esc(item.content)}</pre>
     ${reviews.length ? reviews.map(check => {
       const title = task.criteria.find(row => row.id === check.criterion_id)?.title;
-      return `<p><b>${esc(title)} · ${check.decision === 'accept' ? '已核验' : '已退回'}</b> · ${esc(check.reason)}
+      return `<p><b>${esc(title)} · ${check.decision === 'accept' ? tr('detail.pass') : tr('detail.returned')}</b> · ${esc(check.reason)}
       ${check.record_ref ? `<br>核对依据 ${esc(check.record_ref)}` : ''}</p>`;
-    }).join('') : item.eligible ? `<p>材料待核验</p>` : ''}</div></details>`;
+    }).join('') : item.eligible ? `<p>${tr('detail.materialPending')}</p>` : ''}</div></details>`;
 }
 
 const detailRevision = task => [task.run_id, task.assessment_error?.run_id, task.evidence.length].join(':');
@@ -449,31 +459,31 @@ function openDetail(id, projectId='') {
   const failure = t.assessment_error;
   const criterionOptions = t.criteria.map(item => `<option value="${esc(item.id)}">${esc(item.title)}</option>`).join('');
   const rate = t.criteria.some(item => item.id === 't2-c2') ?
-    `<label class="field" data-quality-field hidden>实测通过率（%，自动核验时填写）<input name="quality_rate" type="number" min="0" max="100" step="0.1" disabled></label>` : '';
+    `<label class="field" data-quality-field hidden>${tr('detail.measuredRate')}<input name="quality_rate" type="number" min="0" max="100" step="0.1" disabled></label>` : '';
   const material = operationForm('/api/evidence', tr('insights.step1'),
     `<input type="hidden" name="task_id" value="${esc(t.id)}">${projectId?`<input type="hidden" name="project_id" value="${esc(projectId)}">`:""}` +
-    `<label class="field">${tr('kpi.criteria')}<select name="criterion_id" required><option value="">请选择验收项</option>${criterionOptions}</select></label>` +
-    field('材料标题', 'title', 'required minlength="2" maxlength="120"') +
-    field('出处', 'source', 'required maxlength="80" placeholder="自动核验请填完整运行编号"') + rate +
-    notesField('报告或运行记录原文', 'content', 'required minlength="20" maxlength="6000"'), 'data-submission');
+    `<label class="field">${tr('kpi.criteria')}<select name="criterion_id" required><option value="">${tr('detail.chooseCriterion')}</option>${criterionOptions}</select></label>` +
+    field(tr('detail.materialTitle'), 'title', 'required minlength="2" maxlength="120"') +
+    field(tr('detail.source'), 'source', 'required maxlength="80" placeholder="自动核验请填完整运行编号"') + rate +
+    notesField(tr('detail.originalText'), 'content', 'required minlength="20" maxlength="6000"'), 'data-submission');
   $('#detail-content').innerHTML = `
     <div class="detail-head"><button class="close-dialog" aria-label="关闭">×</button>
-      <h2>${esc(t.title)}</h2><p class="muted">${esc(t.student)} · ${a?.engine==='llm'?'在线模型建议':'离线规则建议'}</p>
+      <h2>${esc(t.title)}</h2><p class="muted">${esc(t.student)} · ${a?.engine==='llm'?tr('mode.llm'):tr('mode.offline')}</p>
       ${memberships.length>1?`<label class="field">${tr('members.colProject')}<select id="detail-project">${memberships.map(m=>`<option value="${esc(m.project_id)}" ${m.project_id===projectId?'selected':''}>${esc(projectById(m.project_id)?.name)}</option>`).join('')}</select></label>`:''}
-      <div class="detail-stats"><div><strong>${acceptedOf(t).length}<small> / ${t.criteria.length}</small></strong><span>已核验</span></div>
-      <div><strong>${a?.progress ?? '—'}<small>%</small></strong><span>确认进度</span></div>
-      <div><strong>${t.evidence.length}</strong><span>材料</span></div></div>
+      <div class="detail-stats"><div><strong>${acceptedOf(t).length}<small> / ${t.criteria.length}</small></strong><span>${tr('detail.pass')}</span></div>
+      <div><strong>${a?.progress ?? '—'}<small>%</small></strong><span>${tr('project.progress')}</span></div>
+      <div><strong>${t.evidence.length}</strong><span>${tr('detail.evidence')}</span></div></div>
     </div>
     <div class="detail-body">
       ${failure ? `<div class="notice" role="status">本次未能生成评审建议。${esc(failure.message)}
-        <button type="button" class="button small" data-retry="${esc(t.id)}">重试评审</button></div>` : ''}
-      <details class="source-details" data-detail-fold="submit"><summary>补交成果</summary><div class="fold-content">${material}</div></details>
-      <p><a class="text-button" href="#actions" data-task-help="${esc(t.id)}">需要帮助</a></p>
+        <button type="button" class="button small" data-retry="${esc(t.id)}">${tr('detail.retry')}</button></div>` : ''}
+      <details class="source-details" data-detail-fold="submit"><summary>${tr('detail.submitSection')}</summary><div class="fold-content">${material}</div></details>
+      <p><a class="text-button" href="#actions" data-task-help="${esc(t.id)}">${tr('detail.help')}</a></p>
       ${(a?.criteria || []).map(item => renderCriterion(t, item)).join('')}
-      <details class="source-details" id="task-sources" data-detail-fold="sources"><summary>材料原文 <span>${t.evidence.length} 条</span></summary>
-        <div class="fold-content">${t.evidence.map(item => renderMaterial(t, item)).join('') || `<p class="muted">暂无材料。</p>`}
+      <details class="source-details" id="task-sources" data-detail-fold="sources"><summary>${tr('detail.allSources')} <span>${tr('detail.sourceCount', {count: t.evidence.length})}</span></summary>
+        <div class="fold-content">${t.evidence.map(item => renderMaterial(t, item)).join('') || `<p class="muted">${tr('detail.waitingSources')}</p>`}
         </div></details>
-      <p class="citation">评审时间 ${stamp(t.assessed_at)} · ${esc(t.run_id)}</p>
+      <p class="citation">${tr('detail.assessedAt', {time: stamp(t.assessed_at)})} · ${esc(t.run_id)}</p>
     </div>`;
   const qualityField = $('[data-quality-field]', dialog);
   $('#detail-project', dialog)?.addEventListener('change', event=>openDetail(id,event.target.value));
@@ -488,10 +498,13 @@ function openDetail(id, projectId='') {
 
 function clearWorkArea() {
   state = null;
-  currentPage = signature = enteredPage = '';
-  usageFilter = 'all';
   chartData.clear();
   $('#chart-tip').hidden = true;
+  $('#chart-tip').replaceChildren();
+  $('#toast').className = '';
+  $('#toast').replaceChildren();
+  currentPage = signature = enteredPage = '';
+  usageFilter = 'all';
   delete document.body.dataset.page;
   revealer?.disconnect();
   meetingDraft = null;
@@ -502,13 +515,14 @@ function clearWorkArea() {
   $('#main').replaceChildren();
 }
 
-function showLogin() {
+function showLogin(errorMessage = '') {
   actor = null;
+  syncKey = 'sync.connecting';
   clearWorkArea();
   document.documentElement.dataset.auth = 'out';
   $('#simulation-banner').hidden = true;
-  landingBuilt = false;
   render();
+  if (errorMessage) renderLanding(errorMessage);
   dispatchEvent(new Event('resize'));
 }
 
@@ -517,14 +531,15 @@ function displayIdentity(person) {
   actor = person;
   document.documentElement.dataset.auth = 'in';
   $('#landing').replaceChildren();
-  landingBuilt = false;
   applyShell();
-  const roles = {mentor:'导师',student:tr('members.colStudent'),admin:'管理员'};
+  const roles = {mentor:tr('side.mentor'),student:tr('members.colStudent'),admin:'管理员'};
   $('#profile-label').textContent = `${roles[actor.role]} · ${actor.username}`;
   $('#profile-mark').textContent = roles[actor.role][0];
   $('#logout').hidden = Boolean($('.portal-signout'));
   $('.shell > footer').hidden = false;
   $$('nav a[data-page]').forEach(link => link.hidden = !allowedPage(link.dataset.page));
+  applyShell();
+  dispatchEvent(new Event('resize'));
 }
 
 async function activateSession(person) {
@@ -578,7 +593,7 @@ function applyShell() {
 }
 function setPreference(key, value) {
   try { localStorage.setItem('ai4m-' + key, value); } catch {}
-  if (key === 'lang') { lang = value; document.documentElement.lang = value === 'en' ? 'en' : 'zh-CN'; landingBuilt = false; }
+  if (key === 'lang') { lang = value; document.documentElement.lang = value === 'en' ? 'en' : 'zh-CN'; }
   if (key === 'theme') { theme = value; document.documentElement.dataset.theme = value; }
   applyShell();
   render(true);
@@ -716,7 +731,7 @@ document.addEventListener('click',async event=>{
       try {
         await api('/api/run', {task_id:target.dataset.retry});
         $('#detail-dialog').close();
-        toast('正在重新评审');
+        toast(t('run.started'));
         await refresh(true);
       } finally { target.disabled = false; }
     }
@@ -791,8 +806,7 @@ applyShell();
 if (location.protocol === 'file:') {
   location.replace('http://127.0.0.1:8765/' + location.hash);
 } else {
-  api('/api/session').then(result => result.actor ? activateSession(result.actor) : showLogin()).catch(error => {
-    $('#main').textContent = error.message;
-  });
+  api('/api/session').then(result => result.actor ? activateSession(result.actor) : showLogin())
+    .catch(error => showLogin(error.message));
   setInterval(() => refresh(), 2000);
 }

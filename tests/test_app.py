@@ -330,23 +330,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('<html lang="zh-CN" data-theme="dark">', fallback)
         self.assertNotIn('<x>', fallback)
 
-    def test_activity_heatmap_combines_history_with_real_records(self):
+    def test_activity_counts_recorded_entries_and_respects_student_scope(self):
         activity = self.state()['activity']
         self.assertEqual(activity['days'], 182)
-        self.assertTrue(activity['includes_demo_history'])
-        self.assertEqual(set(activity['by_task']), {t['id'] for t in self.state()['tasks']})
-        before = activity['by_task']['t2'].get(activity['end'], 0)
+        self.assertEqual(activity['by_task'], {})
         payload = json.loads((Path(__file__).resolve().parents[1] / 'static/sample-calls.json').read_text(encoding='utf-8'))
-        self.client.post('/api/usage/ingest', json=payload)
+        self.assertEqual(self.client.post('/api/usage/ingest', json=payload).status_code, 202)
         self.idle()
-        after = self.state()['activity']['by_task']['t2'].get(activity['end'], 0)
-        self.assertGreater(after, before)
-        # Demo history is deterministic, so a reset reproduces the same heatmap.
-        history = {k: v for k, v in self.state()['activity']['by_task']['t1'].items() if k != activity['end']}
+        activity = self.state()['activity']
+        self.assertEqual(set(activity['by_task']), {'t1', 't2'})
+        self.assertEqual(activity['by_task']['t2'][activity['end']], 2)
+        student = self.app.test_client()
+        password = json.loads(self.path.with_suffix('.access.json').read_text(encoding='utf-8'))['accounts']['chenyinuo']
+        self.assertEqual(student.post('/api/login', json={'username': 'chenyinuo', 'password': password}).status_code, 200)
+        scoped = student.get('/api/state').get_json()['activity']['by_task']
+        self.assertEqual(scoped, {'t2': activity['by_task']['t2']})
         self.assertEqual(self.client.post('/api/reset', json={'confirmation': 'RESET_DEMO'}).status_code, 200)
         self.idle()
-        again = {k: v for k, v in self.state()['activity']['by_task']['t1'].items() if k != activity['end']}
-        self.assertEqual(history, again)
+        self.assertEqual(self.state()['activity']['by_task'], {})
 
 
 if __name__ == '__main__':

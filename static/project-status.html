@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI4M 技术选型与完成情况</title>
+  <title>AI4PM 技术选型与完成情况</title>
   <style>
     :root {
       color-scheme: light;
@@ -61,7 +61,7 @@
 <body>
   <main>
     <header>
-      <p class="context">AI4M · 科研小组进度核查</p>
+      <p class="context">AI4PM · 科研小组进度核查</p>
       <h1>技术选型与完成情况</h1>
       <p class="summary">组会前，系统为每项验收生成评审建议。导师或独立验收程序核对原始记录后，系统更新进度并关闭对应待办。</p>
       <p class="revision">GitHub main 基线 <code>6bf1fc2</code> · 2026 年 11 月 28 日</p>
@@ -84,7 +84,7 @@
           </tbody>
         </table>
       </div>
-      <p class="summary">组会待办、任务求助、实验和额度的入口在<a href="/#actions">「待办与申请」</a>。额度审批更新 AI4M 的账本，上游调用限额需要接入实际使用的模型网关。</p>
+      <p class="summary">组会待办、任务求助、实验和额度的入口在<a href="/#actions">「待办与申请」</a>。额度审批更新 AI4PM 的账本，上游调用限额需要接入实际使用的模型网关。</p>
     </section>
 
     <section id="verification" aria-labelledby="verification-title">
@@ -118,7 +118,7 @@
 
     <section id="agent" aria-labelledby="agent-title">
       <h2 id="agent-title">智能体流程</h2>
-      <p>AI4M 使用 Python 编排单智能体流程。评审引擎给出逐项建议，后端根据已核验记录计算进度。</p>
+      <p>AI4PM 使用 Python 编排单智能体流程。评审引擎给出逐项建议，后端根据已核验记录计算进度。</p>
       <ol>
         <li><strong>触发评审。</strong> 导入或回放含正文的调用记录，或者在页面发起巡检。</li>
         <li><strong>读取材料。</strong> 按任务读取验收条件、已有材料和核验记录。</li>
@@ -147,7 +147,7 @@
       </div>
     </section>
 
-    <footer>依据 <a href="https://github.com/Boxjod/AI-for-Management/tree/6bf1fc2">AI4M 上游源码</a>、赛题四要求和本机样例验收记录。</footer>
+    <footer>依据 <a href="https://github.com/Boxjod/AI-for-Project-Management/tree/6bf1fc2">AI4PM 上游源码</a>、赛题四要求和本机样例验收记录。</footer>
   </main>
 </body>
 </html>
