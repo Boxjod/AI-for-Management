@@ -2,16 +2,19 @@ import copy
 import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app
 from engine import ModelFailure, assess, build_assessment, call_model, validate_model_output
+from seed import PROJECTS, LEGACY_PROJECT_NAMES, LEGACY_TASK_TITLES
 
 
 class WorkflowTests(unittest.TestCase):
@@ -50,11 +53,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(self.app.extensions['ai4m']['job']['running'])
 
     def payload(self):
-        return dict(task_id='t2', title='完整质量验收成果',
-                    content='清洗规则包含去重与缺失值处理，清理了全部样本。质量报告显示通过率99.2%，记录了逐条结果。数据字典和版本号v1.0已归档，可供核查。',
+        return dict(task_id='t2', title='完整售后风控验收成果',
+                    content='风险案例覆盖重复索赔与金额越界，整理了100条记录。异常分支已验证，证据不足申请均转人工处理。误判分析和版本号v1.0已归档，可供核查。',
                     source='测试提交', reported_progress=100, blocker='', request_id='test-request-001')
 
     def test_seed_has_expected_branches_and_weights(self):
+        self.assertEqual([p['name'] for p in self.state()['projects']], [p[1] for p in PROJECTS])
         tasks = {t['id']: t for t in self.state()['tasks']}
         self.assertTrue(all(task['assessment']['progress'] == 0 for task in tasks.values()))
         self.assertEqual(tasks['t3']['assessment']['status'], 'blocked')
@@ -62,7 +66,43 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('overdue', [item['kind'] for item in tasks['t5']['assessment']['issues']])
         self.assertTrue(all(sum(c['weight'] for c in t['criteria']) == 100 for t in tasks.values()))
 
-    def test_mentor_verification_closes_gap_and_persists_and_exports(self):
+    def test_legacy_topics_migrate_without_resetting_user_data(self):
+        self.client.post('/api/usage/ingest', json={'namespace': 'real-log', 'records': [
+            dict(type=2, request_id='kept', username='linmu', model_name='test', prompt_tokens=12, completion_tokens=8)]})
+        evidence_id = self.task('t2')['evidence'][0]['id']
+        self.client.post('/api/review', json=dict(task_id='t2', criterion_id='t2-c1', decision='accept',
+            reason='旧验收标准下的人工复核', evidence_id=evidence_id,record_ref='legacy-record'))
+        self.idle()
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute('DELETE FROM workspace_meta WHERE key="project_topics_v2"')
+            for pid, name in LEGACY_PROJECT_NAMES.items():
+                conn.execute('UPDATE projects SET name=?,description="legacy" WHERE id=?', (name, pid))
+            for tid, title in LEGACY_TASK_TITLES.items():
+                conn.execute('UPDATE tasks SET title=? WHERE id=?', (title, tid))
+            conn.execute('UPDATE projects SET budget=555000 WHERE id="p1"')
+            conn.execute('UPDATE allocations SET quota=123000 WHERE task_id="t1"')
+            conn.execute('UPDATE projects SET name="自定义项目" WHERE id="p3"')
+            conn.execute('UPDATE tasks SET title="自定义任务" WHERE id="t6"')
+            conn.execute('UPDATE evidence SET content="旧虚构成果" WHERE task_id="t1"')
+        before = self.state()
+        upgraded = self.login(create_app(self.path).test_client())
+        after = upgraded.get('/api/state').get_json()
+        self.assertEqual(after['projects'][0]['name'], PROJECTS[0][1])
+        self.assertEqual(after['projects'][0]['budget'], 555000)
+        self.assertEqual(after['projects'][2]['name'], '自定义项目')
+        fields = ('task_id','project_id','quota','used')
+        self.assertEqual([[a[k] for k in fields] for a in after['allocations']], [[a[k] for k in fields] for a in before['allocations']])
+        self.assertEqual(after['usage'], before['usage'])
+        tasks = {t['id']: t for t in after['tasks']}
+        self.assertEqual(tasks['t6']['title'], '自定义任务')
+        self.assertEqual(tasks['t1']['assessment']['progress'], 0)
+        self.assertEqual(tasks['t2']['assessment']['progress'], 0)
+        self.assertEqual(tasks['t2']['evidence'][0]['id'], evidence_id)
+        self.assertIn(PROJECTS[0][1], upgraded.get('/api/report/slides').get_data(as_text=True))
+        restarted = self.login(create_app(self.path).test_client()).get('/api/state').get_json()
+        self.assertEqual(restarted['tasks'], after['tasks'])
+
+    def test_submission_closes_gap_and_persists_and_exports(self):
         response = self.client.post('/api/evidence', json=self.payload())
         self.assertEqual(response.status_code, 202)
         self.idle()
@@ -201,7 +241,7 @@ class WorkflowTests(unittest.TestCase):
     def test_negation_conflict_cannot_be_counted_as_completion(self):
         task = self.task('t2')
         evidence = copy.deepcopy(task['evidence'])
-        evidence[0]['content'] = '去重与缺失值处理尚未完成，质量报告通过率尚未验证。数据字典和版本号没有归档。'
+        evidence[0]['content'] = '风险案例中的重复索赔尚未整理。异常分支的转人工处理尚未验证。误判分析和版本号没有归档。'
         result = assess(task, evidence)
         self.assertEqual(result['progress'], 0)
         self.assertEqual(result['status'], 'review')
@@ -236,7 +276,7 @@ class WorkflowTests(unittest.TestCase):
     def test_conversation_batch_rolls_back_and_assistant_claim_is_not_demo_evidence(self):
         record = dict(type=2, request_id='conversation-001', username='suke', model_name='test',
                       prompt_tokens=10, completion_tokens=20, messages=[{'role':'user','content':'请给我一些下一步的建议'}],
-                      choices=[{'message':{'content':'评测方案包含异常分支，回归测试通过，演示脚本和答辩材料已完成。'}}])
+                      choices=[{'message':{'content':'音高、能量与语速已提取。时间戳与声学证据已对齐。一致性评测和错误分析已完成。'}}])
         payload = {'namespace':'test','records':[record, {**record, 'request_id':'bad', 'prompt_tokens': True}]}
         before = self.state()['usage_totals']
         self.assertEqual(self.client.post('/api/usage/ingest', json=payload).status_code, 400)
@@ -262,7 +302,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(next(p for p in updated['projects'] if p['id']=='p1')['used'], project['used'])
         allocation = next(a for a in updated['allocations'] if a['task_id']=='t2')
         self.assertEqual(allocation['used'], 0)
-        self.assertEqual(self.client.post('/api/projects', json={**new, 'name':'重复分配'}).status_code, 400)
+        self.assertEqual(self.client.post('/api/projects', json={**new, 'name':'参与第二个项目'}).status_code, 200)
+        self.assertEqual(len([a for a in self.state()['allocations'] if a['task_id']=='t2']),2)
 
     def test_standalone_html_report_is_escaped_and_has_download_controls(self):
         from slides import SCRIPT_HASH

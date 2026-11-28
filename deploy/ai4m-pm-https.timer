@@ -1,0 +1,10 @@
+[Unit]
+Description=Check pm.box2ai.com DNS and HTTPS certificate
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

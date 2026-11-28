@@ -6,7 +6,7 @@ const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const fmt = value => new Intl.NumberFormat('zh-CN').format(value || 0);
 const compact = value => value >= 1000000 ? `${+(value / 1000000).toFixed(2)}M` : value >= 1000 ? `${+(value / 1000).toFixed(1)}k` : String(value);
 const stamp = value => value ? new Date(value).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '尚未分析';
-const labels = {dashboard:'项目总览',members:'学生与额度',usage:'调用记录',actions:'待办与申请',report:'组会简报'};
+const labels = {dashboard:'项目总览',members:'学生管理',sessions:'会话与归因',usage:'调用记录',actions:'待办与申请',report:'组会简报',upstream:'上游接入',chat:'项目问答',operations:'审批与应急'};
 const statuses = {active:'进行中',complete:'已完成',blocked:'有阻塞',review:'待核验',overdue:'需跟进',pending:'等待记录'};
 const status = key => `<span class="status ${esc(key)}">${esc(statuses[key] || key)}</span>`;
 const avatar = (task, index = 0) => `<span class="avatar c${index % 6}" title="${esc(task.student)}">${esc(task.student.slice(-2))}</span>`;
@@ -16,6 +16,7 @@ let state, actor, currentPage = '', signature = '', polling = false, toastTimer,
 async function api(url, data) {
   const response = await fetch(url, data === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
   const result = await response.json();
+  if (response.status === 401 && result.code === 'authentication_required') location.replace('/login');
   if (!response.ok) {
     const error = new Error(result.error || '请求失败，请重试');
     error.status = response.status;
@@ -31,7 +32,7 @@ function toast(message, error = false) {
 }
 const taskById = id => state.tasks.find(t => t.id === id);
 const projectById = id => state.projects.find(p => p.id === id);
-const membersOf = project => project.members.map(m => taskById(m.task_id)).filter(Boolean);
+const membersOf = project => project.members.map(m => ({...taskById(m.task_id),...m,id:m.task_id})).filter(t=>t.student);
 const acceptedOf = task => (task.assessment?.criteria || []).filter(c => c.status === 'pass');
 const openIssues = () => state.issues.filter(i => i.status === 'open');
 function heading(title, subtitle, actions = '', eyebrow = 'TOKEN WORKSPACE') {
@@ -41,34 +42,21 @@ function runButton() {
   return `<button class="button" data-run ${state.job.running ? 'disabled' : ''}>${icon('spark')}${state.job.running ? '正在分析…' : '更新洞察'}</button>`;
 }
 function modeTag() {
+  if(state.simulation?.enabled)return '连续模拟 · 本地验收';
   return state.engine === 'llm' && state.model_configured ? '大模型分析' : state.engine === 'llm' ? '模型配置待完成' : '离线规则演示';
 }
 function projectCard(p, index) {
   const members = membersOf(p), passed = members.reduce((s,t) => s + acceptedOf(t).length, 0);
   const issues = openIssues().filter(i => members.some(t => t.id === i.task_id));
-  return `<article class="project-card card">
-    <div class="project-top"><span class="project-symbol tone-${index % 3}">${icon(['doc','spark','grid'][index % 3])}</span>
-      <button class="icon-button" data-project="${esc(p.id)}" aria-label="管理${esc(p.name)}">${icon('users')}</button></div>
-    <h3>${esc(p.name)}</h3><p class="project-description">${esc(p.description)}</p>
-    <div class="quota-heading"><span>Token 使用量</span><span class="quota-ratio ${p.used > p.budget ? 'warning' : ''}">${p.budget ? Math.round(p.used / p.budget * 100) : p.used ? '超额' : '0'}${p.budget || !p.used ? '%' : ''}</span></div>
-    <div class="quota-value">${compact(p.used)} <small>/ ${compact(p.budget)}</small></div>${meter(p.used,p.budget)}
-    <div class="quota-foot"><span>${p.used > p.budget ? `超出 ${compact(p.used-p.budget)}` : `剩余 ${compact(p.remaining)}`} Token</span><span>${members.length} 位学生</span></div>
-    <div class="project-bottom"><div class="avatar-stack">${members.slice(0,4).map(t => avatar(t,state.tasks.indexOf(t))).join('') || '<span class="muted">等待分配学生</span>'}</div>
-      <span class="project-state ${issues.length ? 'attention' : ''}"><i class="dot"></i>${issues.length ? '有待跟进事项' : '运行平稳'}</span></div>
-    <details class="project-details" data-collapse="project-${esc(p.id)}">
-      <summary>成员与核验结果 <span>${passed} 项已核验 ${icon('arrow')}</span></summary>
-      <div class="fold-content">${members.map(t => `<div class="mini-member">
-        <div>${avatar(t,state.tasks.indexOf(t))}<span><b>${esc(t.student)}</b><small>${acceptedOf(t).length} / ${t.criteria.length} 项已核验 · ${t.assessment?.progress || 0}% 确认进度</small></span></div>
-        <button class="text-button" data-detail="${t.id}">查看依据 ↗</button></div>`).join('') || '<p class="muted">在项目管理中分配学生即可开始。</p>'}
-        <button class="button small" data-project="${esc(p.id)}">管理学生与额度</button></div></details></article>`;
+  return `<article class="project-card card"><div class="project-top"><span class="project-symbol tone-${index % 3}">${icon(['doc','spark','grid'][index % 3])}</span><button class="icon-button" data-project="${esc(p.id)}" aria-label="管理${esc(p.name)}">${icon('users')}</button></div><h3>${esc(p.name)}</h3><p class="project-description">${esc(p.description)}</p>${simulationProject(p)}<div class="quota-heading"><span>Token 使用量</span><span class="quota-ratio ${p.used > p.budget ? 'warning' : ''}">${p.budget ? Math.round(p.used / p.budget * 100) : p.used ? '超额' : '0'}${p.budget || !p.used ? '%' : ''}</span></div><div class="quota-value">${compact(p.used)} <small>/ ${compact(p.budget)}</small></div>${meter(p.used,p.budget)}<div class="quota-foot"><span>${p.used > p.budget ? `超出 ${compact(p.used-p.budget)}` : `剩余 ${compact(p.remaining)}`} Token</span><span>${members.length} 位学生</span></div><div class="project-bottom"><div class="avatar-stack">${members.slice(0,4).map(t => avatar(t,state.tasks.indexOf(t))).join('') || '<span class="muted">等待分配学生</span>'}</div><span class="project-state ${issues.length ? 'attention' : ''}"><i class="dot"></i>${issues.length ? '有待跟进事项' : '运行平稳'}</span></div><div class="project-chat-links"><a class="button small" href="#chat/${encodeURIComponent(p.id)}/progress">${icon('spark')}进度问答</a><a class="text-button" href="#chat/${encodeURIComponent(p.id)}/discussion">项目问答 ↗</a></div><details class="project-details" data-collapse="project-${esc(p.id)}"><summary>成员与采纳详情 <span>${passed} 项已核验 ${icon('arrow')}</span></summary><div class="fold-content">${members.map(t => `<div class="mini-member"><div>${avatar(t,state.tasks.indexOf(t))}<span><b>${esc(t.student)}</b><small>${acceptedOf(t).length} / ${t.criteria.length} 项已核验 · ${t.assessment?.progress || 0}% 确认进度</small></span></div><button class="text-button" data-detail="${t.id}" data-detail-project="${esc(p.id)}">查看依据 ↗</button></div>`).join('') || '<p class="muted">在项目管理中分配学生即可开始。</p>'}<button class="button small" data-project="${esc(p.id)}">管理学生与额度</button></div></details></article>`;
 }
 function renderDashboard() {
-  const budget = state.projects.reduce((s,p) => s+p.budget,0), used = state.usage_totals.tokens;
+  const budget = state.projects.reduce((s,p) => s+p.budget,0), used = state.attribution_totals?.project||0;
   const allocated = state.projects.reduce((s,p) => s+p.allocated,0);
   $('#main').innerHTML = heading('把 Token，变成<em>研究进展</em>。','分配项目资源，自动读取成员调用，让有价值的信息自然浮现。',`<a class="button" href="#report">${icon('doc')}组会简报</a><button class="button primary" data-project="new">＋ 新建项目</button>`,'A LITTLE FOCUS. MORE PROGRESS.') +
-    `<section class="overview-strip" aria-label="资源概览"><div><span>项目总额度</span><strong>${compact(budget)}<small>Token</small></strong><p>${state.projects.length} 个研究项目 · ${state.allocations.length} 位已分配学生</p></div><div><span>已使用 Token</span><strong>${compact(used)}<small>/ ${budget ? (used/budget*100).toFixed(1) : '0'}%</small></strong><p>${state.usage_totals.requests} 条用量记录 · ${state.usage_totals.with_content} 条含正文</p></div><div><span>待分配给学生</span><strong>${compact(Math.max(0,budget-allocated))}<small>Token</small></strong><p>已分配 ${compact(allocated)} · <a href="#members">调整额度 ↗</a></p></div><div class="overview-art" aria-hidden="true"><span>↗</span><small>IDEAS INTO<br>PROGRESS.</small></div></section>
+    `<div class="pipeline-steps"><a href="#dashboard">① 创建项目与预算</a><a href="#members">② 添加学生</a><span>③ 加入多个项目</span><a href="#members">④ 发放 Key 与绑定目录</a><a href="#sessions">⑤ 查看会话用量</a></div><section class="overview-strip" aria-label="资源概览"><div><span>项目总额度</span><strong>${compact(budget)}<small>Token</small></strong><p>${state.projects.length} 个研究项目 · ${new Set(state.allocations.map(a=>a.task_id)).size} 位已分配学生</p></div><div><span>已使用 Token</span><strong>${compact(used)}<small>/ ${budget ? (used/budget*100).toFixed(1) : '0'}%</small></strong><p>${state.usage_totals.requests} 条用量记录 · ${state.usage_totals.with_content} 条含正文</p></div><div><span>日常开发与探索</span><strong>${compact(state.attribution_totals?.exploration||0)}<small>Token</small></strong><p>待归属 ${compact(state.attribution_totals?.unassigned||0)} · <a href="#sessions">查看目录归因 ↗</a></p></div><div class="overview-art" aria-hidden="true"><span>↗</span><small>IDEAS INTO<br>PROGRESS.</small></div></section>
     <div class="section-heading"><h2>进行中的项目 <span>${state.projects.length.toString().padStart(2,'0')}</span></h2><span class="muted">资源有边界，探索有空间。</span></div><section class="project-grid" aria-label="项目列表">${state.projects.map(projectCard).join('')}</section>
-    <section class="insights card">
+    ${simulationDashboard()}<section class="insights card">
       <div class="section-heading"><div><h2>${icon('spark')} 进度与待办</h2></div>
         <div class="heading-actions"><span class="mode-tag">${modeTag()}</span>${runButton()}</div></div>
       <div class="insight-flow"><span>提交材料</span><b>→</b><span>生成评审建议</span><b>→</b><span>核对原始记录</span><b>→</b><span>更新进度</span></div>
@@ -76,26 +64,6 @@ function renderDashboard() {
       <details data-collapse="insights"><summary>展开核验结果和待办<span>${openIssues().length} 项待跟进 ${icon('arrow')}</span></summary>
         <div class="fold-content"><div class="insight-grid">${state.tasks.map(t=>`<div class="insight-item"><div>${avatar(t,state.tasks.indexOf(t))}<b>${esc(t.student)}</b>${status(t.assessment?.status || 'pending')}</div><p>${esc(t.title)}</p><button class="text-button" data-detail="${t.id}">${acceptedOf(t).length} / ${t.criteria.length} 项已核验 · 查看原文 ↗</button></div>`).join('')}</div>
         <div class="issue-list">${openIssues().map(i=>`<div><span>${esc(i.student)} · ${esc(i.title)}</span><p>${esc(i.action)}</p></div>`).join('') || '<p class="muted">当前没有待跟进事项。</p>'}</div></div></details></section>`;
-}
-function renderMembers() {
-  $('#main').innerHTML = heading('合适的资源，交给<em>合适的人</em>。','按项目分配学生与 Token 额度，集中查看使用情况。', '<button class="button primary" data-project="new">＋ 新建项目</button>', 'PEOPLE & ALLOCATION') +
-    `<div class="card member-card"><div class="card-heading"><h2>学生与额度 <span class="muted">${state.tasks.length} 人</span></h2><span class="muted">当前额度周期 · 累计记录</span></div><div class="table-scroll"><table><thead><tr><th>学生</th><th>所属项目</th><th>已用 / 分配 Token</th><th>分配状态</th><th>管理</th></tr></thead><tbody>${state.tasks.map(t=>{const a=state.allocations.find(a=>a.task_id===t.id), p=a&&projectById(a.project_id);return `<tr><td><div class="person">${avatar(t,state.tasks.indexOf(t))}<span><b>${esc(t.student)}</b><small>${esc(t.role)}</small></span></div></td><td>${p?esc(p.name):'<span class="muted">未分配</span>'}</td><td class="token-cell"><b>${fmt(a?.used ?? t.tokens)}</b><small> / ${a?fmt(a.quota):'—'}</small>${a?meter(a.used,a.quota):''}</td><td><span class="status ${!a?'pending':a.used>a.quota?'review':'complete'}">${!a?'待分配':a.used>a.quota?'已超额':'额度正常'}</span></td><td>${p?`<button class="text-button" data-project="${esc(p.id)}">调整分配 ↗</button>`:`<button class="text-button" data-assign="${t.id}">分配项目 ↗</button>`}</td></tr>`;}).join('')}</tbody></table></div></div><div class="quiet-note">${icon('doc')}额度用于项目预算与超额提醒；当前未连接上游网关的强制限额。历史用量保留在调用发生时的项目。</div><details class="card secondary-details" data-collapse="allocation-details"><summary>项目额度明细与账号映射<span>${icon('arrow')}</span></summary><div class="fold-content"><div class="allocation-list">${state.projects.map(p=>`<div><b>${esc(p.name)}</b><span>总额度 ${fmt(p.budget)} · 已分配 ${fmt(p.allocated)}</span><button class="text-button" data-project="${esc(p.id)}">管理 ↗</button></div>`).join('')}</div><p class="muted">调用账号：${state.tasks.map(t=>`${esc(t.student)} / ${esc(t.username)}`).join('，')}</p></div></details>`;
-}
-function openProject(id, selectedStudent = '') {
-  const p = projectById(id) || {id:'',name:'',description:'',budget:200000,members:[]};
-  $('#project-content').innerHTML = `<button class="close-dialog" aria-label="关闭">×</button><span class="eyebrow">PROJECT RESOURCES</span><h2>${p.id?'管理项目与额度':'新建研究项目'}</h2><p class="muted">为项目设置资源池，再将额度分配给学生。</p><form id="project-form" data-id="${esc(p.id)}"><div class="form-grid"><label class="field"><span>项目名称</span><input name="name" maxlength="80" required value="${esc(p.name)}" placeholder="例如：校园智能助手"></label><label class="field"><span>项目 Token 总额度</span><input name="budget" type="number" min="0" max="1000000000000" step="1" required value="${p.budget}"></label></div><label class="field"><span>项目简介</span><input name="description" maxlength="300" value="${esc(p.description)}" placeholder="简述项目的研究方向"></label><div class="allocation-header"><h3>分配学生</h3><small>勾选加入项目，设置个人额度</small></div><div class="allocation-editor">${state.tasks.map(t=>{const a=state.allocations.find(a=>a.task_id===t.id), assignedElsewhere=a&&a.project_id!==p.id, checked=p.members.some(m=>m.task_id===t.id)||t.id===selectedStudent;return `<div class="allocation-row ${assignedElsewhere?'unavailable':''}"><label><input type="checkbox" name="member" value="${t.id}" ${checked?'checked':''} ${assignedElsewhere?'disabled':''}>${avatar(t,state.tasks.indexOf(t))}<span>${esc(t.student)}<small>${assignedElsewhere?esc(projectById(a.project_id)?.name):esc(t.role)}</small></span></label><input aria-label="${esc(t.student)}的 Token 额度" data-quota="${t.id}" type="number" min="0" max="1000000000000" step="1" value="${a?.quota ?? 50000}" ${!checked||assignedElsewhere?'disabled':''}></div>`;}).join('')}</div><div class="allocation-total" id="allocation-total" aria-live="polite"></div><p class="muted">跨项目调整时，先在原项目取消分配。历史调用仍归属原项目。</p><div class="form-actions"><button type="button" class="button close-dialog-button">取消</button><button type="submit" class="button primary">保存分配</button></div></form>`;
-  const form=$('#project-form');
-  const updateTotal=()=>{let sum=0;$$('[name="member"]',form).forEach(c=>{const input=$(`[data-quota="${c.value}"]`,form);input.disabled=!c.checked||c.disabled;if(c.checked&&!c.disabled)sum+=Number(input.value);});const budget=Number(form.elements.budget.value);$('#allocation-total').textContent=`已分配 ${fmt(sum)} / ${fmt(budget)} Token${sum>budget?' · 超出项目额度':''}`;$('#allocation-total').classList.toggle('warning',sum>budget);};
-  form.addEventListener('input',updateTotal);updateTotal();
-  form.addEventListener('submit',async event=>{
-    event.preventDefault();const button=$('button[type="submit"]',form);button.disabled=true;
-    try {
-      const members=$$('[name="member"]:checked',form).filter(c=>!c.disabled).map(c=>({task_id:c.value,quota:Number($(`[data-quota="${c.value}"]`,form).value)}));
-      await api('/api/projects',{id:form.dataset.id||undefined,revision:p.revision,name:form.elements.name.value,description:form.elements.description.value,budget:Number(form.elements.budget.value),members});
-      $('#project-dialog').close();toast('项目与学生额度已保存');await refresh(true);
-    }catch(e){let error=$('.form-error',form);if(!error){error=document.createElement('p');error.className='form-error notice';error.setAttribute('role','alert');form.append(error);}error.textContent=e.message;}finally{button.disabled=false;}
-  });
-  $('#project-dialog').showModal();
 }
 function openAssignment(taskId) {
   $('#project-content').innerHTML=`<button class="close-dialog" aria-label="关闭">×</button><span class="eyebrow">ASSIGN PROJECT</span><h2>为${esc(taskById(taskId).student)}分配项目</h2><div class="assignment-options">${state.projects.map(p=>`<button class="button" data-assign-project="${esc(p.id)}" data-student="${taskId}">${esc(p.name)} →</button>`).join('')}<button class="button primary" data-assign-project="new" data-student="${taskId}">＋ 新建项目</button></div>`;
@@ -113,9 +81,9 @@ function syncImportExperiments() {
   select.dataset.plans = key;
 }
 function renderUsage() {
-  const records=state.records.filter(r=>usageFilter==='all'||r.project_id===usageFilter);
-  $('#main').innerHTML=heading('日常的每一次调用，都是<em>信息来源</em>。','自动归集模型输入、输出与 Token 用量，为项目进展提供可追溯的依据。',`<button class="button" id="sample-call" ${state.job.running?'disabled':''}>${icon('pulse')}回放示例调用</button>${runButton()}`,'USAGE & CONVERSATIONS')+
-    `<section class="usage-summary"><div>${icon('pulse')}<span><b>${fmt(state.usage_totals.requests)}</b> 条用量记录</span></div><div>${icon('doc')}<span><b>${fmt(state.usage_totals.with_content)}</b> 条含输入输出正文</span></div><div><i class="dot"></i><span>${modeTag()} · ${state.job.running?'分析中':'新正文自动分析'}</span></div></section><div class="card logs-card"><div class="card-heading"><h2>调用明细</h2><label class="filter-label">项目<select id="usage-filter"><option value="all">全部项目</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${usageFilter===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label></div><div class="log-list">${records.map(r=>`<details class="log-record" data-collapse="log-${esc(r.id)}"><summary><span class="log-person">${esc(r.student)}<small>${esc(projectById(r.project_id)?.name || '历史记录')} · ${esc(r.model)}</small></span><span class="log-amount">${fmt(r.tokens)}<small>Token</small></span><span class="log-status">${r.input_text||r.output_text?'含对话正文':'仅用量'}</span><span class="log-time">${stamp(r.created_at)}</span><span class="fold-arrow">${icon('arrow')}</span></summary><div class="fold-content"><div class="record-meta"><span>来源：${esc(r.source)}</span><span>请求：${esc(r.request_id || r.id)}</span><span>输入 ${r.prompt_tokens===null?'未记录':fmt(r.prompt_tokens)} / 输出 ${r.completion_tokens===null?'未记录':fmt(r.completion_tokens)} Token</span></div>${r.input_text||r.output_text?`<div class="transcript-grid"><section><span class="eyebrow">INPUT / 成员输入</span><pre>${esc(r.input_text || '未记录输入正文')}</pre></section><section><span class="eyebrow">OUTPUT / 模型输出</span><pre>${esc(r.output_text || '未记录输出正文')}</pre></section></div><button class="text-button" data-detail="${esc(r.task_id)}">查看该成员的分析依据 ↗</button>`:'<p class="muted">此记录只包含用量，不包含对话正文，不用于推断研究进展。</p>'}</div></details>`).join('')||'<div class="empty">该项目还没有调用记录。</div>'}</div><div class="card-foot">展示最近 100 条中的匹配记录 · 输入输出默认折叠</div></div><details class="card secondary-details" data-collapse="ingest"><summary>日志接入与导入<span>管理员设置 ${icon('arrow')}</span></summary><div class="fold-content import-grid"><div><h3>由网关自动传入调用记录</h3><p class="muted">向 <code>POST /api/usage/ingest</code> 发送成员的调用日志。系统按 request_id 去重，并从输入输出正文自动提取依据。</p><p class="muted">当前提供接收接口及文件导入，尚未连接真实网关。New API 的用量日志通常不包含正文，需由调用端一并传入 input / output 或 messages / choices。</p><details><summary>查看接入格式</summary><pre class="code-example">${esc(JSON.stringify({namespace:'lab-gateway',records:[{type:2,request_id:'unique-request-id',username:'chenyinuo',model_name:'your-model',prompt_tokens:1200,completion_tokens:800,input:'成员输入原文',output:'模型输出原文'}]},null,2))}</pre></details></div><form id="import-form"><label class="field"><span>平台标识</span><input id="usage-namespace" required maxlength="80" value="new-api-lab"></label><label class="field"><span>JSON 日志文件</span><input id="usage-file" type="file" accept=".json,application/json" required></label><button type="submit" class="button primary" id="import-usage">导入并自动分析</button><p class="muted">最多 1 MB / 1000 条。非消耗日志自动忽略。</p></form></div></details><details class="card secondary-details" data-collapse="events"><summary>分析运行记录<span>最近 ${state.events.length} 条 ${icon('arrow')}</span></summary><div class="fold-content event-list">${state.events.map(e=>`<div><small>${stamp(e.created_at)} · ${esc(e.student || '工作空间')}</small><p>${esc(e.message)}</p></div>`).join('')}</div></details>`;
+  const records=state.records.filter(r=>usageFilter==='all'||r.project_id===usageFilter||r.category===usageFilter);
+  $('#main').innerHTML=heading('日常的每一次调用，都是<em>信息来源</em>。',state.simulation?.enabled?'学生开发活动持续写入；输入、输出、异常与验收结果均为模拟数据。':'自动归集模型输入、输出与 Token 用量，为项目进展提供可追溯的依据。',`${state.simulation?.enabled?'':'<button class="button" id="sample-call">回放示例调用</button>'}${runButton()}`,'USAGE & CONVERSATIONS')+
+    `<section class="usage-summary"><div>${icon('pulse')}<span><b>${fmt(state.usage_totals.requests)}</b> 条用量记录</span></div><div>${icon('doc')}<span><b>${fmt(state.usage_totals.with_content)}</b> 条含输入输出正文</span></div><div><i class="dot"></i><span>${modeTag()} · ${state.job.running?'分析中':'新正文自动分析'}</span></div></section><div class="card logs-card"><div class="card-heading"><h2>调用明细</h2><label class="filter-label">项目<select id="usage-filter"><option value="all">全部归属</option><option value="exploration" ${usageFilter==='exploration'?'selected':''}>日常开发与探索</option><option value="unassigned" ${usageFilter==='unassigned'?'selected':''}>待归属</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${usageFilter===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label></div><div class="log-list">${records.map(r=>`<details class="log-record" data-collapse="log-${esc(r.id)}"><summary><span class="log-person">${esc(r.student)}<small>${esc(projectById(r.project_id)?.name || usageCategory[r.category] || '历史记录')} · ${esc(r.model)}</small></span><span class="log-amount">${fmt(r.tokens)}<small>Token</small></span><span class="log-status">${r.simulation_status?({failed:'失败 / 重试',accepted:'验收通过',completed:'已完成'}[r.simulation_status]):r.input_text||r.output_text?'含对话正文':'仅用量'}</span><span class="log-time">${stamp(r.created_at)}</span><span class="fold-arrow">${icon('arrow')}</span></summary><div class="fold-content"><div class="record-meta"><span>来源：${esc(r.source)}</span>${r.simulation_tool?`<span>工具：${esc(r.simulation_tool)}</span><span>模拟耗时 ${r.simulation_duration_ms/1000}s · TTS ${fmt(r.tts_characters)} 字符</span>`:''}<span>目录：${esc(r.working_directory||'未上报')}</span><span>会话：${esc(r.session_id||'未上报')}</span><span>归因：${esc(r.attribution_reason||'历史归属')}</span><button class="text-button" data-correct-usage="${esc(r.id)}">修正归属</button><span>请求：${esc(r.request_id || r.id)}</span><span>输入 ${r.prompt_tokens===null?'未记录':fmt(r.prompt_tokens)} / 输出 ${r.completion_tokens===null?'未记录':fmt(r.completion_tokens)} Token</span></div>${r.input_text||r.output_text?`<div class="transcript-grid"><section><span class="eyebrow">INPUT / 成员输入</span><pre>${esc(r.input_text || '未记录输入正文')}</pre></section><section><span class="eyebrow">OUTPUT / 模型输出</span><pre>${esc(r.output_text || '未记录输出正文')}</pre></section></div><button class="text-button" data-detail="${esc(r.task_id)}">查看该成员的分析依据 ↗</button>`:'<p class="muted">此记录只包含用量，不包含对话正文，不用于推断研究进展。</p>'}</div></details>`).join('')||'<div class="empty">该项目还没有调用记录。</div>'}</div><div class="card-foot">展示最近 100 条中的匹配记录 · 输入输出默认折叠</div></div><details class="card secondary-details" data-collapse="ingest"><summary>日志接入与导入<span>管理员设置 ${icon('arrow')}</span></summary><div class="fold-content import-grid"><div><h3>由网关自动传入调用记录</h3><p class="muted">向 <code>POST /api/usage/ingest</code> 发送成员的调用日志。系统按 request_id 去重，并从输入输出正文自动提取依据。</p><p class="muted">当前提供接收接口及文件导入，尚未连接真实网关。New API 的用量日志通常不包含正文，需由调用端一并传入 input / output 或 messages / choices。</p><details><summary>查看接入格式</summary><pre class="code-example">${esc(JSON.stringify({namespace:'lab-gateway',records:[{type:2,request_id:'unique-request-id',username:'chenyinuo',model_name:'your-model',prompt_tokens:1200,completion_tokens:800,input:'成员输入原文',output:'模型输出原文'}]},null,2))}</pre></details></div><form id="import-form"><label class="field"><span>平台标识</span><input id="usage-namespace" required maxlength="80" value="new-api-lab"></label><label class="field"><span>JSON 日志文件</span><input id="usage-file" type="file" accept=".json,application/json" required></label><button type="submit" class="button primary" id="import-usage">导入并自动分析</button><p class="muted">最多 1 MB / 1000 条。非消耗日志自动忽略。</p></form></div></details><details class="card secondary-details" data-collapse="events"><summary>分析运行记录<span>最近 ${state.events.length} 条 ${icon('arrow')}</span></summary><div class="fold-content event-list">${state.events.map(e=>`<div><small>${stamp(e.created_at)} · ${esc(e.student || '工作空间')}</small><p>${esc(e.message)}</p></div>`).join('')}</div></details>`;
   $('#usage-filter').addEventListener('change',e=>{usageFilter=e.target.value;renderUsage();});
   for (const record of records) {
     const log = $$('details.log-record').find(node => node.dataset.collapse === 'log-' + record.id);
@@ -127,7 +95,7 @@ function renderUsage() {
     }
   }
   if (actor.role !== 'mentor') {
-    $('#sample-call').remove();
+    $('#sample-call')?.remove();
     $('details[data-collapse="ingest"]').remove();
     return;
   }
@@ -144,7 +112,7 @@ function renderUsage() {
       const value = JSON.parse(await file.text());
       let entries = Array.isArray(value) ? value : value?.records || value?.data?.items;
       if (!Array.isArray(entries)) throw new Error('日志文件中找不到记录列表');
-      const plan = state.experiments.find(item => item.id === $('#import-experiment').value);
+      const plan = state.experiments.find(item => item.id === $('#import-experiment')?.value);
       if (plan) {
         const username = taskById(plan.task_id)?.username;
         if (!entries.some(record => record?.type === 2 && record.username === username)) {
@@ -162,7 +130,7 @@ function renderUsage() {
       button.disabled = false;
     }
   });
-  $('#sample-call').addEventListener('click',async event=>{
+  $('#sample-call')?.addEventListener('click',async event=>{
     const button=event.currentTarget;button.disabled=true;
     try {const sample=await api('/sample-calls.json');const result=await api('/api/usage/ingest',sample);toast(result.duplicates?'示例已回放，无需重复计入':'示例调用已接入，正在自动读取输入输出');await refresh(true);}catch(e){toast(e.message,true);}finally{button.disabled=false;}
   });
@@ -178,10 +146,10 @@ function renderCriterion(task, criterion) {
   const preferred = criterion.pending_evidence_id || criterion.evidence_id || suggestion?.evidence_id;
   const sourceOptions = task.evidence.filter(item => item.eligible && (!item.criterion_id || item.criterion_id === criterion.id))
     .map(item => `<option value="${esc(item.id)}" ${item.id === preferred ? 'selected' : ''}>${esc(item.title)} · ${esc(item.id)}</option>`).join('');
-  const reviewer = criterion.reviewer === 'quality_verifier' ? '独立验收程序' : criterion.reviewer;
+  const reviewer = criterion.reviewer === 'quality_verifier' ? '独立验收程序' : criterion.reviewer === 'simulation' ? '模拟验收' : criterion.reviewer;
   const review = actor.role === 'mentor' ? `<details class="review-details" data-detail-fold="review-${esc(criterion.id)}"><summary>导师复核</summary>
     ${operationForm('/api/review', '保存复核',
-      `<input type="hidden" name="task_id" value="${esc(task.id)}"><input type="hidden" name="criterion_id" value="${esc(criterion.id)}">
+      `<input type="hidden" name="task_id" value="${esc(task.id)}"><input type="hidden" name="criterion_id" value="${esc(criterion.id)}">${task.project_id?`<input type="hidden" name="project_id" value="${esc(task.project_id)}">`:""}
       <label class="field">复核决定<select name="decision"><option value="accept">确认通过</option><option value="reject">退回材料</option></select></label>
       <label class="field">材料<select name="evidence_id" required><option value="">请选择材料</option>${sourceOptions}</select></label>` +
       field('核对的原始记录（通过时必填）', 'record_ref', 'maxlength="240" placeholder="例如实验平台运行编号或报告原件位置"') +
@@ -214,14 +182,23 @@ function renderMaterial(task, item) {
 }
 
 const detailRevision = task => [task.run_id, task.assessment_error?.run_id, task.evidence.length].join(':');
-function openDetail(id) {
+function detailTask(id, projectId) {
+  const task=taskById(id);
+  if(!task || !projectId)return task;
+  const member=state.allocations.find(a=>a.task_id===id&&a.project_id===projectId);
+  return member?{...task,...member,id,project_id:projectId,evidence:task.evidence.filter(e=>e.project_id===projectId)}:task;
+}
+function openDetail(id, projectId='') {
   if (!state) return;
-  const t = taskById(id);
+  const memberships=state.allocations.filter(a=>a.task_id===id);
+  projectId ||= memberships[0]?.project_id || '';
+  const t = detailTask(id,projectId);
   if (!t) return;
   const dialog = $('#detail-dialog');
   const openFolds = dialog.open && dialog.dataset.task === id ?
     $$('details[open][data-detail-fold]', dialog).map(item => item.dataset.detailFold) : [];
   dialog.dataset.task = id;
+  dialog.dataset.project = projectId;
   dialog.dataset.revision = detailRevision(t);
   const a = t.assessment;
   const failure = t.assessment_error;
@@ -229,7 +206,7 @@ function openDetail(id) {
   const rate = t.criteria.some(item => item.id === 't2-c2') ?
     '<label class="field" data-quality-field hidden>实测通过率（%，自动核验时填写）<input name="quality_rate" type="number" min="0" max="100" step="0.1" disabled></label>' : '';
   const material = operationForm('/api/evidence', '提交材料',
-    `<input type="hidden" name="task_id" value="${esc(t.id)}">` +
+    `<input type="hidden" name="task_id" value="${esc(t.id)}">${projectId?`<input type="hidden" name="project_id" value="${esc(projectId)}">`:""}` +
     `<label class="field">验收项<select name="criterion_id" required><option value="">请选择验收项</option>${criterionOptions}</select></label>` +
     field('材料标题', 'title', 'required minlength="2" maxlength="120"') +
     field('出处', 'source', 'required maxlength="80" placeholder="自动核验请填完整运行编号"') + rate +
@@ -237,6 +214,7 @@ function openDetail(id) {
   $('#detail-content').innerHTML = `
     <div class="detail-head"><button class="close-dialog" aria-label="关闭">×</button>
       <h2>${esc(t.title)}</h2><p class="muted">${esc(t.student)} · ${a?.engine==='llm'?'在线模型建议':'离线规则建议'}</p>
+      ${memberships.length>1?`<label class="field">所属项目<select id="detail-project">${memberships.map(m=>`<option value="${esc(m.project_id)}" ${m.project_id===projectId?'selected':''}>${esc(projectById(m.project_id)?.name)}</option>`).join('')}</select></label>`:''}
       <div class="detail-stats"><div><strong>${acceptedOf(t).length}<small> / ${t.criteria.length}</small></strong><span>已核验</span></div>
       <div><strong>${a?.progress ?? '—'}<small>%</small></strong><span>确认进度</span></div>
       <div><strong>${t.evidence.length}</strong><span>材料</span></div></div>
@@ -253,6 +231,7 @@ function openDetail(id) {
       <p class="citation">评审时间 ${stamp(t.assessed_at)} · ${esc(t.run_id)}</p>
     </div>`;
   const qualityField = $('[data-quality-field]', dialog);
+  $('#detail-project', dialog)?.addEventListener('change', event=>openDetail(id,event.target.value));
   if (qualityField) $('form[data-submission] [name=criterion_id]', dialog).addEventListener('change', event => {
     qualityField.hidden = event.target.value !== 't2-c2';
     $('input', qualityField).disabled = qualityField.hidden;
@@ -309,13 +288,13 @@ function showLogin() {
   });
 }
 
-const allowedPage = page => actor && (actor.role === 'admin' ? page === 'actions' : actor.role === 'mentor' || page !== 'report');
+const allowedPage = page => actor && (actor.role === 'admin' ? ['actions','operations'].includes(page) : actor.role === 'mentor' || ['dashboard','usage','actions','sessions'].includes(page));
 function displayIdentity(person) {
   actor = person;
   const roles = {mentor:'导师',student:'学生',admin:'管理员'};
   $('#profile-label').textContent = `${roles[actor.role]} · ${actor.username}`;
   $('#profile-mark').textContent = roles[actor.role][0];
-  $('#logout').hidden = false;
+  $('#logout').hidden = Boolean($('.portal-signout'));
   $('.shell > footer').hidden = false;
   $$('nav a[data-page]').forEach(link => link.hidden = !allowedPage(link.dataset.page));
 }
@@ -327,7 +306,7 @@ async function activateSession(person) {
 
 function render(preserve = false) {
   if (!actor || !state) return;
-  const requested = location.hash.slice(1);
+  const requested = location.hash.slice(1).split('/')[0];
   const page = Object.hasOwn(labels, requested) && allowedPage(requested) ? requested :
     actor.role === 'admin' ? 'actions' : 'dashboard';
   const openKeys=preserve&&page===currentPage ? $$('details[open][data-collapse]').map(d=>d.dataset.collapse) : [];
@@ -339,8 +318,8 @@ function render(preserve = false) {
   const entering=page!==enteredPage;enteredPage=page;
   document.body.dataset.page=page;heroStart();
   revealer?.disconnect();
-  ({dashboard:renderDashboard,members:renderMembers,usage:renderUsage,actions:renderActions,report:renderReport})[page]();
-  if (actor.role !== 'mentor') $$('#main [data-project], #main [data-assign], #main a[href="#report"]').forEach(node => node.remove());
+  ({dashboard:renderDashboard,members:renderMembers,usage:renderUsage,sessions:renderSessions,actions:renderActions,report:renderReport,upstream:renderUpstream,chat:renderProjectChat,operations:renderOperations})[page]();
+  if (actor.role !== 'mentor') $$('#main [data-project], #main [data-assign], #main a[href="#report"], #main .pipeline-steps, #main .project-chat-links, #main [data-correct-usage]').forEach(node => node.remove());
   $$('details[data-collapse]').forEach(d=>{if(openKeys.includes(d.dataset.collapse))d.open=true;});
   if(entering&&motionOK())animateEntry();
 }
@@ -410,23 +389,24 @@ function refresh(force = false) {
         displayIdentity(next.actor);
       }
       const nextSignature = JSON.stringify([next.projects, next.tasks.map(t => [t.id, detailRevision(t), t.tokens]),
-        next.job, next.records, next.events[0]?.id, next.meeting_actions, next.resource_requests,
+        next.job, next.records, next.students, next.directory_rules, next.simulation?.revision, next.events[0]?.id, next.meeting_actions, next.resource_requests,
         next.quota_requests, next.experiments, next.usage_alerts]);
       const changed = signature !== nextSignature, wasRunning = state?.job.running;
       state = next;
+      updateSimulationBanner();
       $('#sync-label').textContent = '已同步';
       $('#connection-dot').classList.remove('offline');
       // 轮询时保留正在编辑的表单。
       const fields = 'form:focus-within, form[data-dirty]';
       const dialog = $('#detail-dialog[open]');
       const editing = $(fields, $('#main')) || $('#usage-file')?.files.length;
-      if (!currentPage || force || (changed && !editing && currentPage !== 'report')) {
+      if (!currentPage || force || (changed && !editing && !['report','upstream','chat','operations'].includes(currentPage))) {
         render(true);
         signature = nextSignature;
       }
       syncImportExperiments();
-      const task = dialog && taskById(dialog.dataset.task);
-      if (task && !$(fields, dialog) && dialog.dataset.revision !== detailRevision(task)) openDetail(task.id);
+      const task = dialog && detailTask(dialog.dataset.task,dialog.dataset.project);
+      if (task && !$(fields, dialog) && dialog.dataset.revision !== detailRevision(task)) openDetail(task.id,dialog.dataset.project);
       if (wasRunning && !state.job.running) toast(state.job.error || '评审已完成', Boolean(state.job.error));
     } catch (error) {
       if (actor !== session) return;
@@ -451,7 +431,7 @@ document.addEventListener('click',async event=>{
     if(target.dataset.assignProject){$('#project-dialog').close();openProject(target.dataset.assignProject,target.dataset.student);}
     if(target.dataset.detail) {
       await refresh();
-      openDetail(target.dataset.detail);
+      openDetail(target.dataset.detail,target.dataset.detailProject);
     }
     if(target.dataset.source) {
       const source = document.getElementById('source-' + target.dataset.source);

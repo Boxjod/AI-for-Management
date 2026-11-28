@@ -1,0 +1,7 @@
+"""Single-worker production entrypoint behind the local Nginx proxy."""
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from app import create_app
+
+application = create_app()
+application.wsgi_app = ProxyFix(application.wsgi_app, x_proto=1, x_for=1)

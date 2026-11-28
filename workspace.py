@@ -8,35 +8,59 @@ from access import require_roles
 from model_usage import capture_usage_alerts, install_model_usage, purpose_hint
 from slides import render_slides
 from web_input import integer
+from seed import PROJECTS, LEGACY_PROJECT_NAMES, LEGACY_TASK_TITLES, demo_tasks
+from pipeline import metadata, attribute
 
 
 def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
     model_usage_state = install_model_usage(app, db, lock, log, now, uid)
 
     def setup(reset=False):
+        migrated = []
         with db() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS workspace_meta (key TEXT PRIMARY KEY, value TEXT)')
             initialized = conn.execute('SELECT 1 FROM workspace_meta WHERE key="initialized"').fetchone()
             if reset:
                 conn.execute('DELETE FROM allocations')
                 conn.execute('DELETE FROM projects')
-            defaults = [
-                ('p1', '校园知识库', '检索增强问答 · 数据清洗与基线复现', 400000),
-                ('p2', '轻量模型实验', '模型微调 · 消融分析与效果评测', 300000),
-                ('p3', '科研协作平台', '交互设计 · 项目工作台与数据服务', 300000),
-            ]
             if not initialized or reset:
-                conn.executemany('INSERT OR IGNORE INTO projects (id,name,description,budget) VALUES (?,?,?,?)', defaults)
+                conn.executemany('INSERT OR IGNORE INTO projects (id,name,description,budget) VALUES (?,?,?,?)', PROJECTS)
                 for tid, pid in [('t1', 'p1'), ('t2', 'p1'), ('t3', 'p2'), ('t6', 'p2'), ('t4', 'p3'), ('t5', 'p3')]:
                     if conn.execute('SELECT 1 FROM tasks WHERE id=?', (tid,)).fetchone():
-                        conn.execute('INSERT OR IGNORE INTO allocations VALUES (?,?,?)', (tid, pid, 100000))
+                        conn.execute('''INSERT OR IGNORE INTO allocations SELECT id,?,100000,title,goal,criteria FROM tasks WHERE id=?''', (pid, tid))
                 conn.execute('INSERT OR REPLACE INTO workspace_meta VALUES ("initialized","1")')
+            if not conn.execute('SELECT 1 FROM workspace_meta WHERE key="project_topics_v2"').fetchone():
+                # Upgrade only known defaults; keep custom projects, quotas and actual logs.
+                for pid, name, description, _ in PROJECTS:
+                    conn.execute('UPDATE projects SET name=?,description=? WHERE id=? AND name=?',
+                                 (name, description, pid, LEGACY_PROJECT_NAMES[pid]))
+                for task in demo_tasks():
+                    tid = task['id']
+                    changed = conn.execute('UPDATE tasks SET role=?,title=?,goal=?,criteria=? WHERE id=? AND title=?',
+                        (task['role'], task['title'], task['goal'], json.dumps(task['criteria'], ensure_ascii=False),
+                         tid, LEGACY_TASK_TITLES[tid])).rowcount
+                    if not changed:
+                        continue
+                    conn.execute('UPDATE allocations SET title=?,goal=?,criteria=? WHERE task_id=? AND title=?',
+                        (task['title'],task['goal'],json.dumps(task['criteria'],ensure_ascii=False),tid,LEGACY_TASK_TITLES[tid]))
+                    conn.execute('UPDATE evidence SET content=?,reported_progress=?,blocker=? '
+                                 'WHERE task_id=? AND fingerprint=? AND source=?',
+                                 (task['content'], task['reported'], task['blocker'], tid, 'seed-' + tid, '内置虚构案例'))
+                    # Old human decisions refer to the old rubric; retain them as history only.
+                    conn.execute('UPDATE reviews SET snapshot=? || snapshot,material_version=NULL WHERE task_id=?', ('legacy-topics:', tid))
+                    log(conn, tid, None, 'migrate_project_topics', '更新实训主题、成员任务及验收标准，历史调用与额度保留。')
+                    migrated.append(tid)
+                conn.execute('INSERT INTO workspace_meta VALUES ("project_topics_v2","1")')
             # Attribute existing historical usage without changing its content or totals.
             conn.execute('''UPDATE usage SET task_id=(SELECT id FROM tasks WHERE tasks.student=usage.student)
                             WHERE task_id IS NULL AND (SELECT COUNT(*) FROM tasks WHERE tasks.student=usage.student)=1''')
-            conn.execute('''UPDATE usage SET project_id=(SELECT project_id FROM allocations WHERE allocations.task_id=usage.task_id)
-                            WHERE project_id IS NULL''')
-    setup()
+            if not conn.execute('SELECT 1 FROM workspace_meta WHERE key="usage_attribution_v1"').fetchone() or reset:
+                conn.execute('''UPDATE usage SET project_id=(SELECT project_id FROM allocations WHERE allocations.task_id=usage.task_id)
+                                WHERE project_id IS NULL AND COALESCE(working_directory,'')='' AND source='虚构演示' ''')
+                conn.execute('INSERT OR REPLACE INTO workspace_meta VALUES ("usage_attribution_v1","1")')
+            conn.execute("UPDATE usage SET category='project',attribution_reason=COALESCE(attribution_reason,'历史项目归属') WHERE project_id IS NOT NULL")
+        return migrated
+    app.extensions['workspace_migrated_tasks'] = setup()
     app.extensions['workspace_setup'] = setup
 
     def snapshot(conn, own_task=None, role='mentor'):
@@ -50,7 +74,7 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
         for row in conn.execute('SELECT * FROM projects ORDER BY rowid'):
             p = dict(row)
             p['members'] = [a for a in allocations if a['project_id'] == p['id']]
-            p['allocated'] = sum(a['quota'] for a in p['members'])
+            p['allocated'] = sum(a['quota'] or 0 for a in p['members'])
             p['used'] = conn.execute('SELECT COALESCE(SUM(tokens),0) FROM usage WHERE project_id=?', (p['id'],)).fetchone()[0]
             p['remaining'] = max(0, p['budget'] - p['used'])
             projects.append(p)
@@ -66,8 +90,14 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
             projects = [p for p in projects if any(a['project_id'] == p['id'] for a in allocations)]
             for project in projects:
                 project['members'] = [member for member in project['members'] if member['task_id'] == own_task]
+        for a in allocations:
+            a['criteria'] = json.loads(a['criteria'])
+            assessed = conn.execute('SELECT result,created_at FROM project_assessments WHERE task_id=? AND project_id=?', (a['task_id'], a['project_id'])).fetchone()
+            a['assessment'] = json.loads(assessed['result']) if assessed else None
+            a['assessed_at'] = assessed['created_at'] if assessed else None
+        extra = app.extensions['pipeline_snapshot'](conn, own_task, role) if 'pipeline_snapshot' in app.extensions else {}
         return dict(projects=projects, allocations=allocations, records=records, usage_totals=totals,
-                    **model_usage_state(conn, own_task, role))
+                    **extra, **model_usage_state(conn, own_task, role))
     app.extensions['workspace_state'] = snapshot
 
     @app.post('/api/projects')
@@ -88,8 +118,8 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
         ids = [m.get('task_id') for m in members]
         if any(not isinstance(t, str) for t in ids) or len(set(ids)) != len(ids):
             raise ValueError('成员无效或重复')
-        quotas = [integer(m.get('quota'), '学生额度') for m in members]
-        if sum(quotas) > budget:
+        quotas = [integer(m['quota'], '学生额度') if m.get('quota') is not None else None for m in members]
+        if sum(q or 0 for q in quotas) > budget:
             raise ValueError('学生额度之和不能超过项目总额度')
         pid = data.get('id') or uid('project')
         if not isinstance(pid, str) or len(pid) > 80:
@@ -105,14 +135,28 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
             for tid in ids:
                 if not conn.execute('SELECT 1 FROM tasks WHERE id=?', (tid,)).fetchone():
                     raise ValueError('学生不存在')
-                assigned = conn.execute('SELECT project_id FROM allocations WHERE task_id=?', (tid,)).fetchone()
-                if assigned and assigned['project_id'] != pid:
-                    raise ValueError('该学生已在其他项目，请先在原项目中取消分配')
             conn.execute('''INSERT INTO projects (id,name,description,budget) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name,description=excluded.description,budget=excluded.budget,revision=projects.revision+1''',
                          (pid, name.strip(), description.strip(), budget))
+            existing = {r['task_id']:dict(r) for r in conn.execute('SELECT * FROM allocations WHERE project_id=?', (pid,))}
             conn.execute('DELETE FROM allocations WHERE project_id=?', (pid,))
-            conn.executemany('INSERT INTO allocations VALUES (?,?,?)', [(tid, pid, q) for tid, q in zip(ids, quotas)])
+            for member, quota in zip(members, quotas):
+                tid = member['task_id']
+                old = existing.get(tid, {})
+                title = member.get('title', old.get('title', '待明确项目任务'))
+                goal = member.get('goal', old.get('goal', description))
+                criteria = member.get('criteria', json.loads(old.get('criteria', '[]')))
+                if not isinstance(title, str) or not 1 <= len(title.strip()) <= 160 or not isinstance(goal, str) or len(goal) > 1000:
+                    raise ValueError('项目任务名称需为 1–160 字，目标最多 1000 字')
+                if not isinstance(criteria, list) or len(criteria) > 12 or any(not isinstance(c,dict) or not isinstance(c.get('title'),str) or not isinstance(c.get('id'),str) or type(c.get('weight')) is not int or not 0<c['weight']<=100 or not isinstance(c.get('keywords'),list) or any(not isinstance(k,str) or not k for k in c['keywords']) for c in criteria):
+                    raise ValueError('验收标准格式无效')
+                if any(not 1<=len(c['title'].strip())<=120 or not 1<=len(c['id'])<=50 or not 1<=len(c['keywords'])<=12 or any(not k.strip() or len(k)>100 for k in c['keywords']) for c in criteria):
+                    raise ValueError('验收项需有名称、编号及至少一个非空关键词')
+                if criteria and (sum(c['weight'] for c in criteria)!=100 or len({c['id'] for c in criteria})!=len(criteria)):
+                    raise ValueError('验收权重合计需为 100，编号不能重复')
+                conn.execute('INSERT INTO allocations VALUES (?,?,?,?,?,?)', (tid, pid, quota, title.strip(), goal.strip(), json.dumps(criteria, ensure_ascii=False)))
+                if not old or (old['title'],old['goal'],json.loads(old['criteria'])) != (title.strip(),goal.strip(),criteria):
+                    conn.execute('DELETE FROM project_assessments WHERE task_id=? AND project_id=?', (tid,pid))
             log(conn, None, None, 'allocate_tokens', f'{name.strip()}：分配 {len(ids)} 位学生，总额度 {budget:,} Token。')
         return jsonify(ok=True, id=pid)
 
@@ -162,11 +206,11 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
         if not isinstance(username, str) or username not in users:
             raise ValueError('username 缺失或未匹配学生账号')
         user = users[username]
-        project_id = user['project_id']
-        if not project_id:
-            raise ValueError('请先给学生分配项目')
-        if record.get('project_id', project_id) != project_id:
-            raise ValueError('project_id 与学生当前分配不一致')
+        meta = metadata(record)
+        attribution = attribute(conn, user['id'], meta, record.get('project_id'), legacy=True)
+        project_id = attribution['project_id']
+        project = conn.execute('SELECT name,description FROM projects WHERE id=?',(project_id,)).fetchone()
+        project_text = ' '.join(project) if project else ''
         prompt = integer(record.get('prompt_tokens'), 'prompt_tokens 输入 Token')
         completion = integer(record.get('completion_tokens'), 'completion_tokens 输出 Token')
         rid, model = record.get('request_id'), record.get('model_name', 'unknown')
@@ -185,8 +229,8 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
         stable_key = json.dumps([namespace, rid])
         entry_id = 'import-' + hashlib.sha256(stable_key.encode()).hexdigest()
         input_hash = hashlib.sha256(' '.join(user_text.split()).encode()).hexdigest() if user_text else None
-        hint = purpose_hint(user_text, user['project_text'])
-        return dict(id=entry_id, request_id=rid, student=user['student'], task_id=user['id'], project_id=project_id,
+        hint = purpose_hint(user_text, project_text)
+        return dict(**meta, category=attribution['category'], attribution_reason=attribution['attribution_reason'], explicit_project=record.get('project_id'), id=entry_id, request_id=rid, student=user['student'], task_id=user['id'], project_id=project_id,
                     model=model, tokens=prompt + completion, prompt_tokens=prompt, completion_tokens=completion,
                     input_text=input_text, output_text=output_text, user_text=user_text,
                     experiment_id=experiment_id, called_at=called_at, input_hash=input_hash, purpose_hint=hint)
@@ -197,6 +241,8 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
             fields = ('student', 'model', 'prompt_tokens', 'completion_tokens', 'input_text', 'output_text')
             if any(old[key] != item[key] for key in fields):
                 raise ValueError('同一 request_id 的内容发生变化，已拒绝覆盖')
+            if any(old[k] != item[k] for k in ('working_directory','session_id','device_id')) or (item['explicit_project'] is not None and old['project_id'] != item['explicit_project']):
+                raise ValueError('同一 request_id 的目录、会话或项目发生变化，已拒绝覆盖')
             metadata = ('experiment_id', 'called_at', 'input_hash', 'purpose_hint')
             incoming = {key: item[key] for key in metadata if item[key] is not None and old[key] is None}
             for key in ('experiment_id', 'called_at'):
@@ -221,11 +267,11 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
             conn.execute('DELETE FROM usage WHERE id=?', (legacy_id,))
         conn.execute('DELETE FROM usage WHERE task_id=? AND source="虚构演示"', (item['task_id'],))
         conn.execute('''INSERT INTO usage (id,student,model,tokens,created_at,source,project_id,task_id,
-            prompt_tokens,completion_tokens,input_text,output_text,request_id,experiment_id,called_at,input_hash,purpose_hint)
+            prompt_tokens,completion_tokens,input_text,output_text,request_id,experiment_id,called_at,input_hash,purpose_hint,category,working_directory,session_id,device_id,attribution_reason)
             VALUES (:id,:student,:model,:tokens,:created_at,:source,:project_id,:task_id,
-            :prompt_tokens,:completion_tokens,:input_text,:output_text,:request_id,:experiment_id,:called_at,:input_hash,:purpose_hint)''',
+            :prompt_tokens,:completion_tokens,:input_text,:output_text,:request_id,:experiment_id,:called_at,:input_hash,:purpose_hint,:category,:working_directory,:session_id,:device_id,:attribution_reason)''',
                      {**item, 'created_at': now(), 'source': '导入 · ' + namespace})
-        if not (item['input_text'] or item['output_text']):
+        if not item['project_id'] or not (item['input_text'] or item['output_text']):
             return True, False, False
         content = f'【调用输入】\n{item["input_text"]}\n【模型输出】\n{item["output_text"]}'
         conn.execute('''INSERT INTO evidence
@@ -258,10 +304,7 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
                 return busy
             with db() as conn:
                 conn.execute('BEGIN IMMEDIATE')
-                users = {r['username']: dict(r) for r in conn.execute('''SELECT tasks.id,tasks.student,tasks.username,
-                    allocations.project_id,COALESCE(p.name,'') || ' ' || COALESCE(p.description,'') AS project_text
-                    FROM tasks LEFT JOIN allocations ON tasks.id=allocations.task_id
-                    LEFT JOIN projects p ON p.id=allocations.project_id''')}
+                users = {r['username']: dict(r) for r in conn.execute('SELECT id,student,username FROM tasks')}
                 for row_number, record in enumerate(records, 1):
                     try:
                         item = usage_record(conn, record, users, namespace)
@@ -311,5 +354,5 @@ def install_workspace(app, db, lock, launch, require_idle, log, now, uid):
 
     def os_engine():
         import os
-        return os.environ.get('AI4M_ENGINE', 'offline')
+        return 'offline' if app.config.get('SIMULATION') else os.environ.get('AI4M_ENGINE', 'offline')
 

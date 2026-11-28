@@ -10,6 +10,25 @@ class ModelFailure(Exception):
     pass
 
 
+def member_input_text(value):
+    """Extract member text from Chat, Responses or Anthropic input without assistant history."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ''
+    parts = []
+    for message in value:
+        if not isinstance(message, dict) or message.get('role') != 'user':
+            continue
+        content = message.get('content', '')
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            parts.extend(block['text'] for block in content if isinstance(block, dict)
+                         and block.get('type') in ('text', 'input_text') and isinstance(block.get('text'), str))
+    return '\n'.join(parts)
+
+
 def eligible_content(item):
     text = item.get('eligible_text')
     if text is not None:
@@ -17,6 +36,11 @@ def eligible_content(item):
     content = item['content']
     if item.get('source', '').startswith('Token 日志自动读取'):
         content = content.split('\n【模型输出】\n', 1)[0].removeprefix('【调用输入】\n')
+        if '学生网关' in item.get('source', ''):
+            try:
+                return member_input_text(json.loads(content))
+            except (ValueError, TypeError):
+                return ''
         # 旧版带角色的日志已合并为文本，重新导入后才有可靠的角色边界。
         if re.search(r'^(assistant|tool|system|developer|user): ', content, re.MULTILINE):
             return ''

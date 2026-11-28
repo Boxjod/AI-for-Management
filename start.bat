@@ -13,7 +13,9 @@ if errorlevel 1 (
     "%PYTHON%" -m pip install -r requirements.txt
     if errorlevel 1 goto failed
 )
+if not defined AI4M_SIMULATION set "AI4M_SIMULATION=1"
 echo AI4M: http://127.0.0.1:8765
+if "%AI4M_SIMULATION%"=="1" echo Automatic 30-minute classroom simulation.
 "%PYTHON%" app.py
 :failed
 pause

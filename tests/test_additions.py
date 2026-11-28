@@ -10,7 +10,7 @@ from app import create_app
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = ROOT / 'static' / 'sample-calls.json'
+SAMPLE = ROOT / 'tests' / 'fixtures' / 'verification-calls.json'
 
 
 class AdditionsTests(unittest.TestCase):
@@ -24,6 +24,14 @@ class AdditionsTests(unittest.TestCase):
         self.set_env('AI4M_QUALITY_VERIFIER_KEY', self.verifier_key)
         self.set_env('AI4M_QUALITY_DATA_VERSION', 'sample-calls-v1')
         self.app = create_app(self.path)
+        # Exercise the original verification rubric independently of course topic migrations.
+        with self.app.extensions['ai4m']['db']() as conn:
+            criteria = json.loads(conn.execute("SELECT criteria FROM tasks WHERE id='t2'").fetchone()[0])
+            criteria[0]['keywords'] = ['去重']
+            criteria[1]['keywords'] = ['通过率']
+            conn.execute("UPDATE tasks SET criteria=? WHERE id='t2'", (json.dumps(criteria),))
+            conn.execute("UPDATE allocations SET criteria=? WHERE task_id='t2'", (json.dumps(criteria),))
+            conn.execute("UPDATE projects SET name='数据清洗',description='数据质量验证' WHERE id='p1'")
         self.mentor = self.app.test_client()
         self.student = self.app.test_client()
         self.admin = self.app.test_client()

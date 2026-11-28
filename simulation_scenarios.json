@@ -1,0 +1,495 @@
+{
+  "projects": [
+    {
+      "id": "p1",
+      "name": "电商小店「售后退赔判定与风控」智能体设计与实现",
+      "short": "售后退赔与风控",
+      "milestones": [
+        [
+          "rules",
+          "规则与案例集",
+          20,
+          "100 条案例；退赔条件、金额上限与证据清单"
+        ],
+        [
+          "agent",
+          "判定智能体",
+          30,
+          "订单核验 → 规则匹配 → 金额计算 → 判定依据"
+        ],
+        [
+          "risk",
+          "风控异常分支",
+          30,
+          "重复索赔、证据不足、金额越界转人工"
+        ],
+        [
+          "delivery",
+          "联调与交付",
+          20,
+          "沙箱工单闭环、审计日志与验收报告"
+        ]
+      ],
+      "next": "接入沙箱订单系统，验证人工复核回写和重放幂等性。"
+    },
+    {
+      "id": "p2",
+      "name": "细粒度语音理解：情绪识别与声学证据描述",
+      "short": "细粒度语音理解",
+      "milestones": [
+        [
+          "dataset",
+          "语音标注与划分",
+          20,
+          "120 段语音，按说话人隔离训练与测试"
+        ],
+        [
+          "baseline",
+          "情绪识别基线",
+          30,
+          "逐段预测、Macro-F1 与混淆矩阵"
+        ],
+        [
+          "acoustics",
+          "声学证据对齐",
+          25,
+          "音高、能量、语速、停顿与时间戳"
+        ],
+        [
+          "review",
+          "一致性复核",
+          25,
+          "双人复核证据描述，分析讽刺及混合情绪"
+        ]
+      ],
+      "next": "补齐讽刺和混合情绪样本，完成双人标注一致性复核。"
+    },
+    {
+      "id": "p3",
+      "name": "粤语语音合成（TTS）对比评测",
+      "short": "粤语 TTS 对比评测",
+      "milestones": [
+        [
+          "corpus",
+          "粤语测试集",
+          20,
+          "100 句，覆盖声调、多音字、数字和中英夹杂"
+        ],
+        [
+          "synthesis",
+          "双系统合成",
+          30,
+          "统一文本、音色配置与 24 kHz 音频输出"
+        ],
+        [
+          "listening",
+          "盲听试评",
+          30,
+          "5 人匿名随机听评，保留每句评分"
+        ],
+        [
+          "report",
+          "统计报告",
+          20,
+          "正式听评、置信区间、时延和成本对比"
+        ]
+      ],
+      "next": "扩大正式听评人数，补充置信区间后再确定推荐系统。"
+    }
+  ],
+  "students": [
+    {
+      "id": "t1",
+      "name": "林沐",
+      "project": "p1",
+      "role": "判定智能体",
+      "tool": "VS Code / Python",
+      "model": "DeepSeek-V3"
+    },
+    {
+      "id": "t2",
+      "name": "陈一诺",
+      "project": "p1",
+      "role": "风控与异常测试",
+      "tool": "pytest / API 调试台",
+      "model": "GPT-4.1"
+    },
+    {
+      "id": "t3",
+      "name": "周予安",
+      "project": "p2",
+      "role": "情绪识别基线",
+      "tool": "Jupyter / 音频接口",
+      "model": "Qwen2.5-Omni"
+    },
+    {
+      "id": "t6",
+      "name": "苏可",
+      "project": "p2",
+      "role": "声学证据分析",
+      "tool": "librosa / Praat",
+      "model": "本地声学分析"
+    },
+    {
+      "id": "t4",
+      "name": "许知夏",
+      "project": "p3",
+      "role": "语料与盲听设计",
+      "tool": "标注表 / 听评工作台",
+      "model": "GPT-4.1"
+    },
+    {
+      "id": "t5",
+      "name": "沈星河",
+      "project": "p3",
+      "role": "TTS 合成与统计",
+      "tool": "Python / TTS API",
+      "model": "粤语 TTS 系统 A / B"
+    }
+  ],
+  "events": [
+    {
+      "id": "SIM-001",
+      "time": "第 1 天 09:10",
+      "student": "t1",
+      "title": "整理退赔规则与边界案例",
+      "channel": "model",
+      "model": "DeepSeek-V3",
+      "tool": "VS Code",
+      "input": "订单 D-031：签收 2 天，杯身破损，实付 89 元。依据教学店铺规则 v1.0，整理破损、漏发、超期和证据不足的处理分支。",
+      "output": "结构化规则 12 条；案例 100 条；每条规则包含证据清单、金额上限与转人工条件。",
+      "review": "成员已逐条核对规则和案例，归档规则版本及来源。",
+      "artifact": "rules-v1.json · cases-100.csv",
+      "metrics": "12 条规则 / 100 条案例",
+      "tokens": 3200,
+      "latency": "2.4 s",
+      "outcome": "accepted",
+      "accepts": [
+        "rules"
+      ]
+    },
+    {
+      "id": "SIM-002",
+      "time": "第 1 天 09:25",
+      "student": "t3",
+      "title": "完成说话人隔离与情绪标注",
+      "channel": "local",
+      "model": "本地标注脚本",
+      "tool": "Jupyter",
+      "input": "120 段授权教学音频，按 speaker_id 划分 80 / 20 / 20 段训练、验证和测试集，检查跨集合说话人泄漏。",
+      "output": "4 类情绪标签；跨集合说话人重叠为 0；20 段测试音频的标签已复核。",
+      "review": "数据划分及标签表完成检查，数据阶段验收通过。",
+      "artifact": "split-manifest.csv · labels-v1.csv",
+      "metrics": "120 段 / 0 个说话人泄漏",
+      "tokens": 0,
+      "latency": "0.8 s",
+      "outcome": "accepted",
+      "accepts": [
+        "dataset"
+      ]
+    },
+    {
+      "id": "SIM-003",
+      "time": "第 1 天 09:40",
+      "student": "t4",
+      "title": "构建粤语难句测试集",
+      "channel": "model",
+      "model": "GPT-4.1",
+      "tool": "标注工作台",
+      "input": "生成粤语声调、多音字、数字和中英夹杂的候选句，例如「今日落雨，记得带遮」。候选句交由粤语使用者校对。",
+      "output": "100 句候选文本及覆盖标签，保留「行」「重」等多音字和 2026 年等数字读法。",
+      "review": "学生完成粤语文本人工校对，冻结测试集 v1，供两种系统共用。",
+      "artifact": "cantonese-test-v1.csv",
+      "metrics": "100 句 / 4 类难点",
+      "tokens": 2100,
+      "latency": "1.9 s",
+      "outcome": "accepted",
+      "accepts": [
+        "corpus"
+      ]
+    },
+    {
+      "id": "SIM-004",
+      "time": "第 1 天 10:10",
+      "student": "t2",
+      "title": "请求生成异常测试草稿",
+      "channel": "model",
+      "model": "GPT-4.1",
+      "tool": "API 调试台",
+      "input": "根据规则 v1，设计重复索赔、证据缺失和退款金额越界测试，并列出期望转人工的条件。",
+      "output": "生成 24 个 pytest 用例草稿与预期结果，包含同一订单不同请求号的重复索赔。",
+      "review": "这里只生成了测试代码，尚无执行记录，风控阶段不增加进度。",
+      "artifact": "test_refund_risk.py（草稿）",
+      "metrics": "24 个用例草稿 / 0 个已执行",
+      "tokens": 2800,
+      "latency": "3.1 s",
+      "outcome": "review",
+      "accepts": []
+    },
+    {
+      "id": "SIM-005",
+      "time": "第 1 天 10:25",
+      "student": "t3",
+      "title": "情绪识别接口请求超时",
+      "channel": "model",
+      "model": "Qwen2.5-Omni",
+      "tool": "音频评测脚本",
+      "input": "对测试语音 clip-018 的 0–6.4 秒片段识别情绪，输出片段起止时间、标签和置信度。",
+      "output": "请求超时，未返回有效识别结果。模拟账本未计费。",
+      "review": "保留请求号与错误原因；切分长音频后重试，本次不计入评测。",
+      "artifact": "retry-queue.json",
+      "metrics": "1 次超时 / 重试排队",
+      "tokens": 0,
+      "latency": "12.0 s",
+      "outcome": "failed",
+      "accepts": []
+    },
+    {
+      "id": "SIM-006",
+      "time": "第 1 天 10:40",
+      "student": "t5",
+      "title": "登记两种 TTS 系统的复现配置",
+      "channel": "local",
+      "model": "配置校验脚本",
+      "tool": "Python",
+      "input": "对系统 A 与 B 固定相同的 100 句输入，登记系统版本、音色标识、语速和音频采样率。",
+      "output": "已登记 A-v1 / B-v1 的音色配置，统一输出 24 kHz 单声道；两种系统均为演示代号。",
+      "review": "配置清单已准备，音频生成完成后才能验收合成阶段。",
+      "artifact": "tts-config.yaml",
+      "metrics": "2 套配置 / 24 kHz",
+      "tokens": 0,
+      "latency": "0.2 s",
+      "outcome": "review",
+      "accepts": []
+    },
+    {
+      "id": "SIM-007",
+      "time": "第 1 天 14:00",
+      "student": "t1",
+      "title": "贯通订单核验与金额判定",
+      "channel": "model",
+      "model": "DeepSeek-V3",
+      "tool": "VS Code / Python",
+      "input": "核验 D-031 的订单金额、物流签收与商品破损证据，结合规则输出结构化判定；实付金额为退款硬上限。",
+      "output": "规则 R-03 命中，退货退款金额 89 元；返回订单、图片证据引用和规则版本。",
+      "review": "成员执行 100 条案例回放，96 条判定与人工标签一致，其余 4 条进入复核；判定链路验收通过。",
+      "artifact": "decision-results.jsonl · trace-D031.json",
+      "metrics": "96 / 100 一致 / 4 条转人工",
+      "tokens": 4200,
+      "latency": "2.8 s",
+      "outcome": "accepted",
+      "accepts": [
+        "agent"
+      ]
+    },
+    {
+      "id": "SIM-008",
+      "time": "第 1 天 14:20",
+      "student": "t3",
+      "title": "重试成功并完成情绪识别基线",
+      "channel": "model",
+      "model": "Qwen2.5-Omni",
+      "tool": "Jupyter",
+      "input": "将 clip-018 切分为短片段后重试，并汇总固定测试集 20 段音频的预测标签与人工标签。",
+      "output": "20 段均返回预测，Macro-F1 = 0.71；主要混淆为中性与悲伤，附逐样本结果与混淆矩阵。",
+      "review": "成员核对评测脚本、标签与配置；此数值仅为教学模拟，小样本结果不能外推。",
+      "artifact": "emotion-predictions.csv · confusion-matrix.json",
+      "metrics": "Macro-F1 0.71 / n=20",
+      "tokens": 4600,
+      "latency": "4.6 s",
+      "outcome": "accepted",
+      "accepts": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "SIM-009",
+      "time": "第 1 天 14:40",
+      "student": "t5",
+      "title": "系统 B 合成触发限流",
+      "channel": "tts",
+      "model": "粤语 TTS 系统 B",
+      "tool": "Python / TTS API",
+      "input": "批量合成粤语测试句 001–100，当前请求为第 37 句，使用固定音色与语速。",
+      "output": "HTTP 429，当前批次中断；仅保存已完成样本，未生成完整对比集。",
+      "review": "降低并发并采用退避重试；本次不算完成合成阶段。",
+      "artifact": "synthesis-checkpoint.json",
+      "metrics": "429 限流 / 断点已保存",
+      "tokens": 0,
+      "latency": "0.6 s",
+      "outcome": "failed",
+      "accepts": []
+    },
+    {
+      "id": "SIM-010",
+      "time": "第 2 天 09:00",
+      "student": "t2",
+      "title": "异常测试发现重复索赔漏洞",
+      "channel": "local",
+      "model": "本地 pytest",
+      "tool": "pytest",
+      "input": "执行 24 个异常用例：同一订单使用两个请求号再次申请赔付，检查是否触发订单级幂等规则。",
+      "output": "22 / 24 通过；2 条重复索赔未拦截，仅按请求号去重导致风控漏洞。",
+      "review": "暂停风控验收，创建修复任务：使用订单号与售后类型联合约束。",
+      "artifact": "risk-test-run-01.xml",
+      "metrics": "22 / 24 通过 / 2 个缺陷",
+      "tokens": 0,
+      "latency": "1.2 s",
+      "outcome": "failed",
+      "accepts": []
+    },
+    {
+      "id": "SIM-011",
+      "time": "第 2 天 09:20",
+      "student": "t6",
+      "title": "提取可定位的声学特征",
+      "channel": "local",
+      "model": "librosa / Praat",
+      "tool": "声学分析脚本",
+      "input": "分析 clip-018 的 1.2–2.8 秒片段，测量基频、能量、语速和停顿，并与前一片段比较。",
+      "output": "中位基频由 168 升至 224 Hz；相对 RMS 能量增加 3.1 dB；语速 4.8 音节/秒。",
+      "review": "特征已提取，但需试听核对时间范围，单凭音高变化不能确定情绪。",
+      "artifact": "acoustic-features.csv",
+      "metrics": "1.2–2.8 s / F0 +56 Hz",
+      "tokens": 0,
+      "latency": "1.6 s",
+      "outcome": "review",
+      "accepts": []
+    },
+    {
+      "id": "SIM-012",
+      "time": "第 2 天 09:40",
+      "student": "t5",
+      "title": "退避重试后完成双系统样本",
+      "channel": "tts",
+      "model": "粤语 TTS 系统 A / B",
+      "tool": "Python / TTS API",
+      "input": "从断点续跑，降低并发至 2；按文本编号汇总系统 A 和 B 的 100 句合成结果并校验音频。",
+      "output": "200 条音频完整，均可解码；A 的 P50 合成时延 0.82 s，B 为 1.15 s。",
+      "review": "文本与音频编号一一对应，样本完整性验收通过；TTS 按字符计量，不换算成文本 Token。",
+      "artifact": "audio-manifest.csv · latency.csv",
+      "metrics": "200 条音频 / 合计 3,600 输入字符",
+      "tokens": 0,
+      "chars": 3600,
+      "latency": "批次 94 s",
+      "outcome": "accepted",
+      "accepts": [
+        "synthesis"
+      ]
+    },
+    {
+      "id": "SIM-013",
+      "time": "第 2 天 14:00",
+      "student": "t2",
+      "title": "修复重复索赔并完成风控回归",
+      "channel": "local",
+      "model": "本地 pytest",
+      "tool": "pytest / API 调试台",
+      "input": "加入订单级幂等校验后重新执行全部 24 个异常用例，验证证据缺失与金额越界均转人工。",
+      "output": "24 / 24 通过；重复索赔已拦截；转人工工单均包含规则、证据与审计轨迹。",
+      "review": "回归结果与人工预期一致，风控异常分支验收通过。",
+      "artifact": "risk-test-run-02.xml · audit-traces.jsonl",
+      "metrics": "24 / 24 通过 / 缺陷已关闭",
+      "tokens": 0,
+      "latency": "1.4 s",
+      "outcome": "accepted",
+      "accepts": [
+        "risk"
+      ]
+    },
+    {
+      "id": "SIM-014",
+      "time": "第 2 天 14:20",
+      "student": "t6",
+      "title": "试听复核声学描述与时间戳",
+      "channel": "local",
+      "model": "Praat / 人工试听",
+      "tool": "声学证据工作台",
+      "input": "逐条试听 20 段测试音频，检查描述中的基频、能量、语速是否能定位到对应时间段。",
+      "output": "18 / 20 段时间对齐正确，2 段边界经修订后复核通过；保留原始与修订时间戳。",
+      "review": "声学证据与音频片段完成逐条对齐；情绪解释的一致性仍需另一位标注者复核。",
+      "artifact": "aligned-evidence-v2.jsonl",
+      "metrics": "20 段对齐 / 修订 2 处边界",
+      "tokens": 0,
+      "latency": "人工复核 18 min",
+      "outcome": "accepted",
+      "accepts": [
+        "acoustics"
+      ]
+    },
+    {
+      "id": "SIM-015",
+      "time": "第 2 天 14:40",
+      "student": "t4",
+      "title": "完成匿名随机盲听试评",
+      "channel": "local",
+      "model": "人工听评",
+      "tool": "听评工作台",
+      "input": "邀请 5 位粤语使用者，随机播放匿名 A/B 样本，按 1–5 分评价自然度、发音准确度和韵律。",
+      "output": "试评自然度均分 A 4.1 / B 3.7；数字与中英夹杂仍有分歧，保存逐人逐句评分。",
+      "review": "试评流程与数据完整性通过；这些模拟均分不构成真实系统排名。",
+      "artifact": "pilot-ratings.csv · randomization-seed.txt",
+      "metrics": "5 人试评 / A 4.1 · B 3.7",
+      "tokens": 0,
+      "latency": "听评 25 min",
+      "outcome": "accepted",
+      "accepts": [
+        "listening"
+      ]
+    },
+    {
+      "id": "SIM-016",
+      "time": "第 3 天 09:00",
+      "student": "t1",
+      "title": "准备联调与交付说明",
+      "channel": "model",
+      "model": "DeepSeek-V3",
+      "tool": "VS Code",
+      "input": "根据已有规则、案例与风险回归记录整理交付清单，列出沙箱订单接口、人工复核回写和审计导出的联调步骤。",
+      "output": "输出联调清单与报告草稿，标明当前使用的是本地虚构订单。",
+      "review": "等待沙箱订单接口开放，最终联调未执行；项目演示进度保持 80%。",
+      "artifact": "handover-draft.md",
+      "metrics": "待联调 / 1 项外部依赖",
+      "tokens": 1800,
+      "latency": "2.0 s",
+      "outcome": "review",
+      "accepts": []
+    },
+    {
+      "id": "SIM-017",
+      "time": "第 3 天 09:20",
+      "student": "t3",
+      "title": "分析情绪混淆与复核分歧",
+      "channel": "model",
+      "model": "Qwen2.5-Omni",
+      "tool": "Jupyter",
+      "input": "针对中性与悲伤混淆、讽刺和混合情绪整理错误分析，分别列出声学可观察证据和仍需人判断的语境。",
+      "output": "生成错误分析草稿，标出 6 段需双人复核的样本及对应片段。",
+      "review": "第二位标注者尚未完成复核，一致性阶段不通过；项目演示进度保持 75%。",
+      "artifact": "emotion-error-review.csv",
+      "metrics": "6 段待复核 / 一致性待测",
+      "tokens": 2600,
+      "latency": "3.7 s",
+      "outcome": "review",
+      "accepts": []
+    },
+    {
+      "id": "SIM-018",
+      "time": "第 3 天 09:40",
+      "student": "t5",
+      "title": "汇总质量、时延与成本口径",
+      "channel": "local",
+      "model": "pandas / 统计脚本",
+      "tool": "Jupyter",
+      "input": "合并合成时延与盲听试评结果，按 3,600 输入字符整理成本口径；标明供应商报价和正式听评仍缺失。",
+      "output": "对比表草稿包含自然度、发音、P50 时延及字符数；成本列标记待报价，未填写虚构费用。",
+      "review": "扩大正式听评样本并补齐置信区间与报价后再验收；项目演示进度保持 80%。",
+      "artifact": "tts-comparison-draft.csv",
+      "metrics": "报告草稿 / 成本待报价",
+      "tokens": 0,
+      "latency": "0.5 s",
+      "outcome": "review",
+      "accepts": []
+    }
+  ]
+}

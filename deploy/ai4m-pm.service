@@ -1,0 +1,26 @@
+[Unit]
+Description=AI4M project management (pm.box2ai.com)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=ai4m
+Group=ai4m
+WorkingDirectory=/opt/ai4m-pm/current
+Environment=AI4M_SIMULATION=1
+Environment=AI4M_ENGINE=offline
+Environment=PYTHONUNBUFFERED=1
+Environment=AI4M_AUTH_FILE=/var/lib/ai4m-pm/auth.json
+ExecStart=/opt/ai4m-pm/venv/bin/gunicorn --bind 127.0.0.1:8765 --workers 1 --threads 8 --timeout 120 --access-logfile - deploy.wsgi:application
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ai4m-pm
+
+[Install]
+WantedBy=multi-user.target

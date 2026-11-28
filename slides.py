@@ -25,7 +25,7 @@ def render_slides(data, created, engine):
     page('01 / RESOURCE OVERVIEW', '把资源，分配给正在发生的研究。', '<div class="project-grid">' + ''.join(
         f'<article><h2>{e(p["name"])}</h2><p>{e(p["description"])}</p><strong class="number">{p["used"]:,}</strong><p>已用 / {p["budget"]:,} Token</p><div class="meter"><i style="width:{min(100, p["used"] / max(p["budget"], 1) * 100)}%"></i></div><p>{len(p["members"])} 位学生 · 已分配 {p["allocated"]:,}</p></article>' for p in projects) + '</div>')
     for p in projects:
-        members = [t for t in tasks if t['id'] in {m['task_id'] for m in p['members']}]
+        members = [{**t,**m,'id':t['id']} for m in p['members'] for t in tasks if t['id']==m['task_id']]
         blocks = []
         for t in members:
             a = t['assessment'] or {'progress': 0, 'criteria': [], 'issues': [], 'engine': 'offline'}
@@ -36,7 +36,8 @@ def render_slides(data, created, engine):
         # Keep each slide readable even when a project has many members.
         for start in range(0, max(1, len(blocks)), 2):
             page('PROJECT / ' + p['name'], p['name'] + (' · 续' if start else ''), '<div class="project-grid">' + ''.join(blocks[start:start+2]) + ('<p>尚未分配学生。</p>' if not blocks else '') + '</div>')
-    issues = [(t, issue) for t in tasks if t['assessment'] for issue in t['assessment']['issues']]
+    issues = [({**t,**m}, issue) for p in projects for m in p['members'] for t in tasks
+              if t['id']==m['task_id'] and m.get('assessment') for issue in m['assessment']['issues']]
     for start in range(0, max(1, len(issues)), 4):
         page('DISCUSSION / NEXT STEPS', '本次组会，需要讨论什么？', '<div class="discussion">' + ''.join(
             f'<article><span>{i+start+1:02}</span><div><h2>{e(t["student"])} · {e(issue["title"])}</h2><p>{e(issue["action"])}</p></div></article>'

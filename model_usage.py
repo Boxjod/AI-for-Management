@@ -73,6 +73,8 @@ def capture_usage_alerts(conn, imported, log, now, uid):
     projects = {}
     for item in imported:
         task_id, project_id = item['task_id'], item['project_id']
+        if not project_id:
+            continue
         projects.setdefault((task_id, project_id), []).append(item)
         if item['input_hash'] and item['called_at'] is not None:
             repeat_groups.setdefault((task_id, project_id, item['input_hash']), []).append(item['called_at'])
@@ -109,12 +111,15 @@ def capture_usage_alerts(conn, imported, log, now, uid):
 
 def install_model_usage(app, db, lock, log, now, uid):
     with db() as conn:
+        old_columns = {r['name'] for r in conn.execute('PRAGMA table_info(quota_requests)')}
+        if 'decision_reason' in old_columns and 'client_id' not in old_columns:
+            conn.execute('ALTER TABLE quota_requests RENAME TO research_quota_requests')
         conn.executescript('''
         CREATE TABLE IF NOT EXISTS experiments (
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
           budget INTEGER NOT NULL, expected_calls INTEGER NOT NULL, created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS quota_requests (
+        CREATE TABLE IF NOT EXISTS research_quota_requests (
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           project_id TEXT NOT NULL REFERENCES projects(id), amount INTEGER NOT NULL, reason TEXT NOT NULL,
           status TEXT NOT NULL, decision_reason TEXT, reviewer TEXT,
@@ -132,15 +137,17 @@ def install_model_usage(app, db, lock, log, now, uid):
             if name not in columns:
                 conn.execute(f'ALTER TABLE usage_alerts ADD COLUMN {name} {kind}')
 
-    def assigned_task(conn, task_id):
-        row = conn.execute('''SELECT t.id,t.username,a.project_id FROM tasks t
-            LEFT JOIN allocations a ON a.task_id=t.id WHERE t.id=?''', (task_id,)).fetchone()
+    def assigned_task(conn, task_id, project_id=None):
+        row = conn.execute('SELECT id,username FROM tasks WHERE id=?', (task_id,)).fetchone()
         if not row:
             abort(404, '找不到任务')
         require_task(row)
-        if not row['project_id']:
-            abort(409, '请先为该任务分配项目')
-        return row
+        memberships = [r['project_id'] for r in conn.execute('SELECT project_id FROM allocations WHERE task_id=?', (task_id,))]
+        if project_id is None and len(memberships) == 1:
+            project_id = memberships[0]
+        if project_id not in memberships:
+            abort(409, '请明确选择该学生已加入的项目')
+        return {**dict(row), 'project_id': project_id}
 
     def snapshot(conn, own_task, role):
         if role == 'admin':
@@ -163,7 +170,7 @@ def install_model_usage(app, db, lock, log, now, uid):
                 SELECT id,request_id,called_at,tokens,experiment_id,SUBSTR(input_text,1,400) AS input_excerpt
                 FROM usage WHERE id IN ({values}) AND task_id=? AND project_id=? ORDER BY rowid DESC''',
                                                                  (*ids, alert['task_id'], alert['project_id']))]
-        return dict(experiments=listed('experiments', extras), quota_requests=listed('quota_requests'), usage_alerts=alerts)
+        return dict(experiments=listed('experiments', extras), quota_requests=listed('research_quota_requests'), usage_alerts=alerts)
 
     @app.post('/api/experiments')
     @require_roles('student', 'mentor')
@@ -175,7 +182,7 @@ def install_model_usage(app, db, lock, log, now, uid):
         calls = integer(data.get('expected_calls'), '预计调用次数', 1, 1_000_000)
         with lock, db() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            task = assigned_task(conn, task_id)
+            task = assigned_task(conn, task_id, data.get('project_id'))
             existing = conn.execute('''SELECT id FROM experiments
                 WHERE task_id=? AND project_id=? AND title=? AND budget=? AND expected_calls=?''',
                                     (task_id, task['project_id'], title, budget, calls)).fetchone()
@@ -196,14 +203,14 @@ def install_model_usage(app, db, lock, log, now, uid):
         reason = string(data, 'reason', 2, 500)
         with lock, db() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            task = assigned_task(conn, task_id)
-            existing = conn.execute('''SELECT id FROM quota_requests
+            task = assigned_task(conn, task_id, data.get('project_id'))
+            existing = conn.execute('''SELECT id FROM research_quota_requests
                 WHERE task_id=? AND project_id=? AND amount=? AND reason=? AND status='pending' ''',
                                     (task_id, task['project_id'], amount, reason)).fetchone()
             if existing:
                 return jsonify(id=existing['id'], duplicate=True)
             request_id = uid('quota')
-            conn.execute('''INSERT INTO quota_requests
+            conn.execute('''INSERT INTO research_quota_requests
                 (id,task_id,project_id,amount,reason,status,created_at) VALUES (?,?,?,?,?,'pending',?)''',
                          (request_id, task_id, task['project_id'], amount, reason, now()))
             log(conn, task_id, None, 'quota_requested', f'申请追加 {amount:,} Token · {reason}')
@@ -219,7 +226,7 @@ def install_model_usage(app, db, lock, log, now, uid):
         status = 'approved' if decision == 'approve' else 'rejected'
         with lock, db() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT * FROM quota_requests WHERE id=?', (request_id,)).fetchone()
+            row = conn.execute('SELECT * FROM research_quota_requests WHERE id=?', (request_id,)).fetchone()
             if not row:
                 abort(404, '找不到额度申请')
             if row['status'] == status:
@@ -227,17 +234,17 @@ def install_model_usage(app, db, lock, log, now, uid):
             if row['status'] != 'pending':
                 abort(409, '该申请已处理')
             if status == 'approved':
-                task = assigned_task(conn, row['task_id'])
+                task = assigned_task(conn, row['task_id'], row['project_id'])
                 if task['project_id'] != row['project_id']:
                     abort(409, '项目分配已变化，请让组员重新申请')
                 available = conn.execute('''SELECT budget-(SELECT COALESCE(SUM(quota),0) FROM allocations
                     WHERE project_id=projects.id) FROM projects WHERE id=?''', (row['project_id'],)).fetchone()[0]
                 if available < row['amount']:
                     abort(409, f'项目额度不足，最多还能分配 {max(0, available):,} Token')
-                conn.execute('UPDATE allocations SET quota=quota+? WHERE task_id=?',
-                             (row['amount'], row['task_id']))
+                conn.execute('UPDATE allocations SET quota=quota+? WHERE task_id=? AND project_id=?',
+                             (row['amount'], row['task_id'], row['project_id']))
                 conn.execute('UPDATE projects SET revision=revision+1 WHERE id=?', (row['project_id'],))
-            conn.execute('UPDATE quota_requests SET status=?,decision_reason=?,reviewer=?,decided_at=? WHERE id=?',
+            conn.execute('UPDATE research_quota_requests SET status=?,decision_reason=?,reviewer=?,decided_at=? WHERE id=?',
                          (status, reason, g.actor['username'], now(), request_id))
             log(conn, row['task_id'], None, 'quota_' + status, f'{row["amount"]:,} Token · {reason}')
         return jsonify(ok=True)

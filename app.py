@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, request, send_file
@@ -17,6 +17,11 @@ from collaboration import install_collaboration
 from engine import ModelFailure, build_assessment, eligible_content, offline_assess, suggest_criteria, valid_quote
 from seed import demo_tasks
 from workspace import install_workspace
+from upstream import install_upstream
+from project_chat import install_project_chat
+from progress import install_progress
+from pipeline import install_pipeline_schema, install_pipeline
+from gateway import install_gateway
 from slides import SCRIPT_HASH
 from verification import (QUALITY_CRITERION, compare_quality_rate, material_version, save_review,
                           submitted_quality_rate, verified_reviews)
@@ -44,13 +49,23 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def create_app(db_path=None):
+def create_app(db_path=None, *, simulation=None, simulation_clock=None, simulation_background=True):
     app = Flask(__name__, static_folder='static', static_url_path='')
     app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
-    dbfile = Path(db_path or os.environ.get('AI4M_DB', ROOT / 'data' / 'ai4m.db'))
+    if simulation is None:
+        simulation = os.environ.get('AI4M_SIMULATION', '1' if db_path is None and not os.environ.get('AI4M_DB') else '0') == '1'
+    app.config['SIMULATION'] = simulation
+    if simulation and db_path is None:
+        dbfile = ROOT / 'data' / 'simulations' / (datetime.now().strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8] + '.db')
+    else:
+        dbfile = Path(db_path or os.environ.get('AI4M_DB', ROOT / 'data' / 'ai4m.db'))
+    if simulation and dbfile.exists() and dbfile.stat().st_size:
+        raise ValueError('自动模拟需要新的独立数据库，不能覆盖已有工作空间。')
+    app.config['DATABASE'] = str(dbfile)
     dbfile.parent.mkdir(parents=True, exist_ok=True)
     lock = threading.RLock()
     job = {'running': False, 'done': 0, 'total': 0, 'message': '等待巡检', 'error': None}
+    pending_evaluations = set()
 
     @contextmanager
     def db():
@@ -108,6 +123,8 @@ def create_app(db_path=None):
         if 'revision' not in {col['name'] for col in conn.execute('PRAGMA table_info(projects)')}:
             conn.execute('ALTER TABLE projects ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
 
+    install_pipeline_schema(db)
+
     def log(conn, task_id, run_id, tool, message):
         conn.execute('INSERT INTO events VALUES (?,?,?,?,?,?)', (uid('event'), task_id, run_id, tool, message, now()))
 
@@ -120,7 +137,10 @@ def create_app(db_path=None):
         return task
 
     def assessment_sources(conn, task_id):
-        evidence = [dict(row) for row in conn.execute('SELECT * FROM evidence WHERE task_id=? ORDER BY rowid', (task_id,))]
+        scoped = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_evidence_scope'").fetchone()
+        evidence = [dict(row) for row in conn.execute('''SELECT e.* FROM evidence e JOIN project_evidence_scope s ON s.evidence_id=e.id
+            WHERE e.task_id=? AND s.project_id IS NOT NULL ORDER BY e.rowid''' if scoped else
+            'SELECT * FROM evidence WHERE task_id=? ORDER BY rowid', (task_id,))]
         usable = {item['id']: item for item in evidence if eligible_content(item).strip()}
         return evidence, usable, next(reversed(usable), '')
 
@@ -151,6 +171,7 @@ def create_app(db_path=None):
         store_assessment(conn, task_id, uid('run'), result)
 
     def evaluate(task_id, force_offline=False):
+        force_offline = force_offline or simulation
         with db() as conn:
             task = get_task(conn, task_id)
             evidence, _, snapshot = assessment_sources(conn, task_id)
@@ -174,6 +195,8 @@ def create_app(db_path=None):
             log(conn, task_id, run_id, 'assess_criteria', '生成在线模型建议。' if engine == 'llm' else '生成离线规则建议。')
             log(conn, task_id, run_id, 'validate_citations', '核对引文来源和已经确认的材料版本。')
             store_assessment(conn, task_id, run_id, result)
+        if 'evaluate_projects' in app.extensions:
+            app.extensions['evaluate_projects'](task_id, force_offline)
         return result
 
     def seed():
@@ -181,18 +204,23 @@ def create_app(db_path=None):
             for table in ['quality_runs', 'reviews', 'events', 'issues', 'assessment_failures', 'assessments', 'evidence', 'usage', 'tasks']:
                 conn.execute('DELETE FROM ' + table)
             for t in demo_tasks():
+                if simulation:
+                    t['due'] = str(datetime.now().date() + timedelta(days=3))
                 conn.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)',
                              tuple(t[k] for k in ['id', 'student', 'username', 'role', 'title', 'goal', 'due']) + (encode(t['criteria']),))
-                if t['content']:
+                if t['content'] and not simulation:
                     conn.execute('''INSERT INTO evidence
                         (id,task_id,title,content,source,reported_progress,blocker,created_at,fingerprint,request_id,origin)
                         VALUES (?,?,?,?,?,?,?,?,?,?,'sample')''',
                                  (uid('ev'), t['id'], '示例 · 阶段成果记录', t['content'], '内置虚构案例',
                                   t['reported'], t['blocker'], now(), 'seed-' + t['id'], 'seed-' + t['id']))
-                conn.execute('INSERT INTO usage (id,student,model,tokens,created_at,source,task_id) VALUES (?,?,?,?,?,?,?)',
-                             ('demo-' + t['id'], t['student'], '示例模型', t['tokens'], now(), '虚构演示', t['id']))
+                if not simulation:
+                    conn.execute('INSERT INTO usage (id,student,model,tokens,created_at,source,task_id) VALUES (?,?,?,?,?,?,?)',
+                                 ('demo-' + t['id'], t['student'], '示例模型', t['tokens'], now(), '虚构演示', t['id']))
         if 'workspace_setup' in app.extensions:
             app.extensions['workspace_setup'](reset=True)
+        if 'project_chat_scope_setup' in app.extensions:
+            app.extensions['project_chat_scope_setup']()
         for t in demo_tasks():
             evaluate(t['id'], force_offline=True)
 
@@ -214,11 +242,23 @@ def create_app(db_path=None):
         finally:
             with lock:
                 job['running'] = False
+                if pending_evaluations:
+                    queued = sorted(pending_evaluations)
+                    pending_evaluations.clear()
+                    launch(queued)
 
     def launch(ids):
         # 调用方持有锁，确保评审期间材料版本保持稳定。
         job.update(running=True, done=0, total=len(ids), message='读取成果与验收标准…', error=None)
         threading.Thread(target=worker, args=(ids,), daemon=True).start()
+
+    def queue_evaluation(ids):
+        with lock:
+            if job['running']:
+                pending_evaluations.update(ids)
+            else:
+                launch(sorted(set(ids)))
+    app.extensions['queue_evaluation'] = queue_evaluation
 
     def require_idle():
         if job['running']:
@@ -256,9 +296,13 @@ def create_app(db_path=None):
     def index():
         return app.send_static_file('index.html')
 
+    @app.get('/api/student-proxy/download')
+    def download_student_proxy():
+        return send_file(ROOT / 'student_proxy.py',as_attachment=True,download_name='student_proxy.py')
+
     @app.get('/api/state')
     def state():
-        with db() as conn:
+        with lock, db() as conn:
             conn.execute('BEGIN')
             actor = g.actor
             role = actor['role']
@@ -283,6 +327,8 @@ def create_app(db_path=None):
                     checks = (by_evidence[item['id']] for by_evidence in reviews.values() if item['id'] in by_evidence)
                     item['reviews'] = [{k: check[k] for k in ('criterion_id', 'decision', 'reason', 'reviewer', 'record_ref')}
                                        for check in checks]
+                    scope = conn.execute('SELECT project_id FROM project_evidence_scope WHERE evidence_id=?', (item['id'],)).fetchone()
+                    item['project_id'] = scope['project_id'] if scope else None
                     item['eligible'] = bool(eligible_content(item))
                     item.pop('eligible_text')
                     t['evidence'].append(item)
@@ -294,6 +340,7 @@ def create_app(db_path=None):
                 FROM usage GROUP BY task_id,student,model,source''')]
             workspace = app.extensions['workspace_state'](conn, own_task, role)
             collaboration = app.extensions['collaboration_state'](conn, own_task, role)
+            simulation_state = app.extensions['simulation'].snapshot() if simulation and role == 'mentor' else {'enabled': False}
             if role != 'mentor':
                 issues = [i for i in issues if own_task and i['task_id'] == own_task]
                 events = [e for e in events if own_task and e['task_id'] == own_task]
@@ -302,8 +349,9 @@ def create_app(db_path=None):
             job_snapshot = dict(job)
         return jsonify(tasks=tasks, issues=issues, events=events, usage=usage, job=job_snapshot,
                        actor=actor, **workspace, **collaboration,
-                       engine=os.environ.get('AI4M_ENGINE', 'offline'),
-                       model_configured=all(os.environ.get(k) for k in ['AI4M_BASE_URL', 'AI4M_API_KEY', 'AI4M_MODEL']),
+                       simulation=simulation_state,
+                       engine='offline' if simulation else os.environ.get('AI4M_ENGINE', 'offline'),
+                       model_configured=not simulation and all(os.environ.get(k) for k in ['AI4M_BASE_URL', 'AI4M_API_KEY', 'AI4M_MODEL']),
                        server_time=now(), demo=True)
 
     @app.post('/api/run')
@@ -353,6 +401,15 @@ def create_app(db_path=None):
             with db() as conn:
                 task = get_task(conn, task_id)
                 require_task(task)
+                memberships = [r['project_id'] for r in conn.execute('SELECT project_id FROM allocations WHERE task_id=?', (task_id,))]
+                pid = data.get('project_id')
+                if pid is None and len(memberships) == 1:
+                    pid = memberships[0]
+                if pid not in memberships:
+                    raise ValueError('请为该学生的成果明确指定已分配的项目')
+                membership = conn.execute('SELECT criteria FROM allocations WHERE task_id=? AND project_id=?', (task_id,pid)).fetchone()
+                task['criteria'] = json.loads(membership['criteria'])
+                fingerprint = hashlib.sha256(encode([*fields, pid]).encode()).hexdigest()
                 if cid and cid not in {c['id'] for c in task['criteria']}:
                     raise ValueError('验收项不属于当前任务')
                 existing = conn.execute('SELECT id,fingerprint FROM evidence WHERE request_id=? OR fingerprint=?', (request_id, fingerprint)).fetchone()
@@ -376,7 +433,8 @@ def create_app(db_path=None):
                              (eid, task_id, title, content, source, reported, blocker, now(), fingerprint, request_id,
                               g.actor['role'], content, cid or None, quality_rate))
                 log(conn, task_id, None, 'submit_evidence', f'{g.actor["username"]} 提交成果「{title}」')
-                rebuild_status(conn, task)
+                conn.execute('UPDATE project_evidence_scope SET project_id=? WHERE evidence_id=?', (pid,eid))
+                rebuild_status(conn, get_task(conn, task_id))
             launch([task_id])
         return jsonify(ok=True, evidence_id=eid, duplicate=False), 202
 
@@ -397,19 +455,28 @@ def create_app(db_path=None):
         with lock, db() as conn:
             conn.execute('BEGIN IMMEDIATE')
             task = get_task(conn, task_id)
+            pid = data.get('project_id')
+            if pid:
+                membership = conn.execute('SELECT criteria FROM allocations WHERE task_id=? AND project_id=?', (task_id,pid)).fetchone()
+                if not membership:
+                    raise ValueError('学生不属于该项目')
+                task['criteria'] = json.loads(membership['criteria'])
             if cid not in {c['id'] for c in task['criteria']}:
                 raise ValueError('验收项不存在')
             _, usable, _ = assessment_sources(conn, task_id)
             item = usable.get(eid)
+            if pid and not conn.execute('SELECT 1 FROM project_evidence_scope WHERE evidence_id=? AND project_id=?',(eid,pid)).fetchone():
+                raise ValueError('引用的依据不属于该项目')
             if not item or item.get('criterion_id') not in (None, cid):
                 raise ValueError('请选择属于当前验收项的材料')
             quote = eligible_content(item).strip().split('\n', 1)[0][:300]
             if decision == 'accept' and not valid_quote(item, quote):
                 raise ValueError('通过验收必须绑定可查看原文的材料')
-            reviewer = g.actor['username']
+            reviewer = 'mentor'
             if save_review(conn, uid('review'), item, cid, decision, reason, quote, reviewer, record_ref, now()):
                 log(conn, task_id, None, 'human_review', f'{reviewer} · {cid} · {decision} · {reason}')
-                rebuild_status(conn, task)
+                rebuild_status(conn, get_task(conn, task_id))
+        app.extensions['evaluate_projects'](task_id, True)
         return jsonify(ok=True), 202
 
     @app.post('/api/quality-runs')
@@ -449,6 +516,7 @@ def create_app(db_path=None):
                         reason, quote, g.actor['username'], run_id, now())
             log(conn, task_id, None, 'quality_verification', f'{run_id} · {reason}')
             rebuild_status(conn, task)
+        app.extensions['evaluate_projects'](task_id, True)
         return jsonify(verified=matched, duplicate=False, message=reason)
 
     @app.post('/api/reset')
@@ -509,6 +577,13 @@ def create_app(db_path=None):
     if empty:
         seed()
     install_workspace(app, db, lock, launch, require_idle, log, now, uid)
+    install_upstream(app, db, now)
+    install_project_chat(app, db, now)
+    install_pipeline(app, db, now)
+    from operations import install_operations
+    install_operations(app, db, now)
+    install_gateway(app, db, now)
+    install_progress(app, db, lock, job, now)
     install_collaboration(app, db, lock, log, now, uid)
     install_access(app, db, dbfile)
     with db() as conn:
@@ -521,9 +596,34 @@ def create_app(db_path=None):
                 task = get_task(conn, task_id)
                 log(conn, task_id, None, 'verification_policy', '应用材料核验规则，旧评审记录保留供查阅。')
                 rebuild_status(conn, task)
+    for task_id in app.extensions['workspace_migrated_tasks']:
+        evaluate(task_id, force_offline=True)
+    with db() as conn:
+        old_projects = {r['task_id'] for r in conn.execute('SELECT task_id,result FROM project_assessments') if not json.loads(r['result']).get('verification_required')}
+    for task_id in old_projects:
+        app.extensions['evaluate_projects'](task_id, True)
     app.extensions['ai4m'] = {'evaluate': evaluate, 'db': db, 'job': job, 'lock': lock}
+    if simulation:
+        from simulation import install_simulation
+        options = {'background': simulation_background}
+        if simulation_clock is not None:
+            options['clock'] = simulation_clock
+        install_simulation(app, db, lock, evaluate, **options)
+    if os.environ.get('AI4M_AUTH_FILE'):
+        from portal import install_portal
+        install_portal(app, os.environ['AI4M_AUTH_FILE'])
     return app
 
 
 if __name__ == '__main__':
-    create_app().run(host='127.0.0.1', port=int(os.environ.get('AI4M_PORT', '8765')), debug=False, threaded=True)
+    application=create_app()
+    student_listener=None
+    if os.environ.get('AI4M_GATEWAY_PORT'):
+        from student_listener import start_student_listener
+        student_listener=start_student_listener(application,os.environ.get('AI4M_GATEWAY_HOST','127.0.0.1'),int(os.environ['AI4M_GATEWAY_PORT']))
+    try:
+        application.run(host='127.0.0.1', port=int(os.environ.get('AI4M_PORT', '8765')), debug=False, threaded=True)
+    finally:
+        if student_listener:
+            student_listener.shutdown()
+            student_listener.server_close()

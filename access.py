@@ -36,13 +36,39 @@ def install_access(app, db, dbfile):
         return isinstance(value, str) and isinstance(expected, str) and secrets.compare_digest(
             value.encode('utf-8'), expected.encode('utf-8'))
 
+    def sync_accounts():
+        with db() as conn:
+            current = {r['username'] for r in conn.execute('SELECT username FROM tasks')}
+        updated = False
+        for name in current - {'mentor', 'admin'}:
+            roles[name] = 'student'
+            if name not in accounts:
+                accounts[name] = secrets.token_urlsafe(24)
+                updated = True
+        for name in set(roles) - current - {'mentor', 'admin'}:
+            roles.pop(name, None)
+            accounts.pop(name, None)
+            updated = True
+        if updated:
+            temporary = path.with_name(path.name + '.tmp')
+            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as file:
+                json.dump(settings, file, indent=2, ensure_ascii=False)
+            os.replace(temporary, path)
+
+    sync_accounts()
+    app.extensions['sync_access_accounts'] = sync_accounts
+    app.extensions['access_settings'] = settings
+
     @app.before_request
     def authenticate():
         username = session.get('username')
         g.actor = actor(username) if username in roles and username in accounts else None
+        portal_actor = app.extensions.get('portal_actor')
+        if portal_actor and portal_actor():
+            g.actor = {'username': portal_actor(), 'role': 'mentor'}
         if not request.path.startswith('/api/') or request.endpoint in {'login', 'current_session'}:
             return
-        if request.endpoint == 'ingest':
+        if request.endpoint in {'ingest', 'progress'}:
             key = request.headers.get('Authorization', '').removeprefix('Bearer ')
             if key and matches(key, settings['ingest_key']):
                 g.actor = {'username': 'collector', 'role': 'collector'}
@@ -52,6 +78,11 @@ def install_access(app, db, dbfile):
                 g.actor = {'username': 'quality_verifier', 'role': 'quality_verifier'}
         if g.actor is None:
             abort(401, '请先登录')
+        view = app.view_functions.get(request.endpoint)
+        if view and view.__module__ in {'pipeline','upstream','project_chat','operations','progress'}:
+            allowed = {'mentor', 'collector'} if view.__module__ == 'progress' else {'mentor', 'admin'} if view.__module__ == 'operations' else {'mentor'}
+            if g.actor['role'] not in allowed:
+                abort(403, '当前账号没有执行此操作的权限')
 
     @app.get('/api/session')
     def current_session():

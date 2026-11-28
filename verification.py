@@ -21,7 +21,7 @@ def verified_reviews(conn, task_id, usable):
     for row in conn.execute('SELECT * FROM reviews WHERE task_id=? ORDER BY rowid', (task_id,)):
         item = usable.get(row['evidence_id'])
         if (not item or item.get('criterion_id') not in (None, row['criterion_id'])
-                or row['reviewer'] not in ('mentor', 'quality_verifier')
+                or (row['reviewer'] not in ('mentor', 'quality_verifier') and not (row['reviewer'] == 'simulation' and item.get('origin') == 'simulation'))
                 or row['material_version'] != material_version(item)):
             continue
         if row['decision'] == 'accept' and (not row['record_ref'] or not valid_quote(item, row['quote'])):
